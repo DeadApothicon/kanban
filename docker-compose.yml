@@ -1,0 +1,49 @@
+# Production stack for Portainer + an existing host Caddy reverse proxy.
+#
+#   - Portainer: add as a Git-repository stack (Compose path docker-compose.yml).
+#                No env vars are required; set them in the stack's Environment
+#                panel if you want to override JWT_SECRET / ports.
+#   - Manual:    docker compose up -d --build
+#
+# Both services bind to 127.0.0.1 only — the host Caddy fronts them and
+# terminates TLS. Nothing here is exposed to the LAN/internet directly.
+# Host Caddy config lives in deploy/Caddyfile.snippet.
+services:
+  backend:
+    build: ./backend
+    container_name: kanban-backend
+    restart: unless-stopped
+    environment:
+      DB_PATH: /data/kanban.db
+      # Optional: generated + persisted in the DB if left blank.
+      JWT_SECRET: ${JWT_SECRET:-}
+      TOKEN_TTL_SECONDS: ${TOKEN_TTL_SECONDS:-31536000}
+      # Same-origin via the host Caddy, so CORS can stay closed.
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+    volumes:
+      - kanban-data:/data
+    ports:
+      # Container listens on 8000; Caddy proxies to 127.0.0.1:${BACKEND_PORT}.
+      # Default 8011 avoids 8000 (Portainer edge agent) and 8010 (other apps).
+      - "127.0.0.1:${BACKEND_PORT:-8011}:8000"
+
+  frontend:
+    build: ./frontend
+    container_name: kanban-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      # Container serves the static PWA on :80; Caddy proxies to 127.0.0.1:${FRONTEND_PORT}.
+      - "127.0.0.1:${FRONTEND_PORT:-3011}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:80/ >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  kanban-data:
+    # Pinned so production data never shares a volume with anything else.
+    name: kanban-prod-data

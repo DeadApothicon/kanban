@@ -1,0 +1,22 @@
+# Caddy config for the Personal Kanban app.
+# Add this block to the existing Caddyfile on the host, then `caddy reload`
+# (or `systemctl reload caddy`). Caddy obtains and renews TLS automatically.
+#
+# Served same-origin: the API paths go to the FastAPI backend, every other
+# path goes to the static frontend container. The two upstream ports must match
+# the host ports published in docker-compose.yml (BACKEND_PORT / FRONTEND_PORT).
+
+kanban.example.com {
+	encode zstd gzip
+
+	# API -> FastAPI backend (BACKEND_PORT, default 8011).
+	@api path /auth/* /sync /health
+	handle @api {
+		reverse_proxy 127.0.0.1:8011
+	}
+
+	# Everything else -> static PWA frontend (FRONTEND_PORT, default 3011).
+	handle {
+		reverse_proxy 127.0.0.1:3011
+	}
+}

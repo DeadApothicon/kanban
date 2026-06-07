@@ -1,0 +1,18 @@
+# Secrets & data
+.env
+backend/data/
+backend/.venv/
+backend/.env
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node / SvelteKit
+frontend/node_modules/
+frontend/.svelte-kit/
+frontend/build/
+frontend/dist/
+
+.DS_Store

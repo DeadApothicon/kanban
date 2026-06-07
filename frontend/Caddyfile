@@ -1,0 +1,12 @@
+# Static file server for the PWA shell. This container does NOT route the API —
+# the host's reverse proxy (Caddy) sends /auth, /sync, /health to the backend and
+# everything else here. See deploy/Caddyfile.snippet. Plain HTTP on :80; TLS is
+# terminated at the host reverse proxy.
+:80 {
+	encode gzip zstd
+
+	root * /srv
+	# SPA fallback: client-side routes resolve to the app shell.
+	try_files {path} /index.html
+	file_server
+}
