@@ -28,6 +28,9 @@ export interface Card extends SyncBase {
   priority: Priority;
   due_date: string | null;
   tags: string[];
+  /** Who created the card. Server-owned: 'ai' for assistant-created cards,
+   * 'user' (or undefined on older rows) otherwise. Read-only on the client. */
+  origin?: 'user' | 'ai';
 }
 
 export type Entity = Project | Bucket | Card;

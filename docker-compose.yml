@@ -43,6 +43,23 @@ services:
       retries: 3
       start_period: 10s
 
+  # Hosted MCP server: exposes the assistant API to AI clients (Claude Code,
+  # Cowork) over streamable HTTP. Caddy routes /mcp here. It holds no secret —
+  # the caller's API key (Authorization header) is passed through to the backend.
+  mcp:
+    build: ./mcp-server
+    container_name: kanban-mcp
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      # Reach the backend over the internal compose network.
+      KANBAN_API_URL: http://backend:8000
+      MCP_PORT: "9000"
+    ports:
+      # Container listens on 9000; Caddy proxies to 127.0.0.1:${MCP_PORT}.
+      - "127.0.0.1:${MCP_PORT:-9011}:9000"
+
 volumes:
   kanban-data:
     # Pinned so production data never shares a volume with anything else.

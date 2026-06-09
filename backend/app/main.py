@@ -6,17 +6,23 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 
+from .assistant import router as assistant_router
 from .auth import (
     AccountExistsError,
     create_account,
+    create_api_key,
     is_configured,
     issue_token,
+    list_api_keys,
     require_auth,
+    require_jwt,
+    revoke_api_key,
     verify_login,
 )
 from .config import settings
 from .db import init_db
 from .models import (
+    ApiKeyCreateRequest,
     AuthStatus,
     LoginRequest,
     LoginResponse,
@@ -92,3 +98,29 @@ def auth_check(_: str = Depends(require_auth)) -> dict[str, bool]:
 def sync(req: SyncRequest, _: str = Depends(require_auth)) -> SyncResponse:
     result = apply_sync(req)
     return SyncResponse(**result)
+
+
+# --- API key management (JWT-only: the signed-in human, not an API key) ------
+
+
+@app.get("/auth/api-keys")
+def api_keys_list(_: str = Depends(require_jwt)) -> dict:
+    return {"keys": list_api_keys()}
+
+
+@app.post("/auth/api-keys", status_code=status.HTTP_201_CREATED)
+def api_keys_create(body: ApiKeyCreateRequest, _: str = Depends(require_jwt)) -> dict:
+    key_id, plaintext = create_api_key(body.name)
+    # `key` is returned exactly once and never stored in plaintext.
+    return {"id": key_id, "name": body.name.strip(), "key": plaintext}
+
+
+@app.delete("/auth/api-keys/{key_id}")
+def api_keys_revoke(key_id: str, _: str = Depends(require_jwt)) -> dict:
+    if not revoke_api_key(key_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such key")
+    return {"id": key_id, "revoked": True}
+
+
+# AI assistant read/write API (guarded by require_auth — JWT or API key).
+app.include_router(assistant_router)

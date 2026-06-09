@@ -68,6 +68,17 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- API keys for machine/AI access to the assistant API. The plaintext key is
+-- shown once at creation; only its SHA-256 hash is stored here.
+CREATE TABLE IF NOT EXISTS api_keys (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL DEFAULT '',
+    key_hash     TEXT NOT NULL UNIQUE,
+    created_at   TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked      INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS projects (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL DEFAULT '',
@@ -99,6 +110,7 @@ CREATE TABLE IF NOT EXISTS cards (
     priority   TEXT NOT NULL DEFAULT 'none',
     due_date   TEXT,
     tags       TEXT NOT NULL DEFAULT '[]',
+    origin     TEXT NOT NULL DEFAULT 'user',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     deleted    INTEGER NOT NULL DEFAULT 0,
@@ -120,6 +132,17 @@ def init_db() -> None:
         conn.executescript(SCHEMA)
         conn.execute(
             "INSERT OR IGNORE INTO meta(key, value) VALUES ('seq', 0)"
+        )
+        _migrate(conn)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Apply additive migrations to DBs created before a column existed."""
+    card_cols = {r["name"] for r in conn.execute("PRAGMA table_info(cards)")}
+    if "origin" not in card_cols:
+        # Existing cards (and everything created through the UI) are the user's.
+        conn.execute(
+            "ALTER TABLE cards ADD COLUMN origin TEXT NOT NULL DEFAULT 'user'"
         )
 
 
