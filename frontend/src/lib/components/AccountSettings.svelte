@@ -1,10 +1,74 @@
 <script lang="ts">
   import { clearToken, username } from '../auth';
+  import {
+    listApiKeys,
+    createApiKey,
+    revokeApiKey,
+    type ApiKeyInfo
+  } from '../api';
 
   interface Props {
     onclose: () => void;
   }
   let { onclose }: Props = $props();
+
+  let keys = $state<ApiKeyInfo[]>([]);
+  let keysError = $state<string | null>(null);
+  let busy = $state(false);
+  let newKeyName = $state('AI assistant');
+  /** Plaintext of a just-created key — shown once, never retrievable again. */
+  let freshKey = $state<string | null>(null);
+  let copied = $state(false);
+
+  async function loadKeys() {
+    try {
+      keys = await listApiKeys();
+      keysError = null;
+    } catch (e) {
+      keysError = e instanceof Error ? e.message : 'Failed to load keys';
+    }
+  }
+
+  $effect(() => {
+    loadKeys();
+  });
+
+  async function generate() {
+    busy = true;
+    try {
+      const res = await createApiKey(newKeyName.trim() || 'AI assistant');
+      freshKey = res.key;
+      copied = false;
+      await loadKeys();
+    } catch (e) {
+      keysError = e instanceof Error ? e.message : 'Failed to create key';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function revoke(id: string, name: string) {
+    if (!confirm(`Revoke key "${name}"? Any AI client using it will stop working.`)) return;
+    busy = true;
+    try {
+      await revokeApiKey(id);
+      await loadKeys();
+    } catch (e) {
+      keysError = e instanceof Error ? e.message : 'Failed to revoke key';
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function copyKey() {
+    if (!freshKey) return;
+    try {
+      await navigator.clipboard.writeText(freshKey);
+      copied = true;
+    } catch {
+      copied = false;
+    }
+  }
 
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') onclose();
@@ -31,16 +95,69 @@
     <div class="body">
       <div class="avatar" aria-hidden="true">👤</div>
       <p class="who">{$username ?? 'Signed in'}</p>
-      <p class="muted note">
-        Profile, password changes, and shared boards will live here. For now this
-        is your single account on this device.
-      </p>
 
-      <ul class="soon">
-        <li><span class="dot"></span> Sign in / sign up</li>
-        <li><span class="dot"></span> Profile &amp; avatar</li>
-        <li><span class="dot"></span> Shared boards</li>
-      </ul>
+      <div class="ai-access">
+        <h3>AI access</h3>
+        <p class="muted note">
+          Generate an API key so AI assistants (Claude Code, Cowork) can read and
+          update this board via the Kanban MCP server. They can move cards and add
+          new ones, but can't edit or delete cards you created.
+        </p>
+
+        {#if freshKey}
+          <div class="fresh" role="status">
+            <p class="fresh-label">Your new key — copy it now, it won't be shown again:</p>
+            <code class="key">{freshKey}</code>
+            <div class="fresh-actions">
+              <button class="btn btn-primary" onclick={copyKey}>
+                {copied ? 'Copied ✓' : 'Copy key'}
+              </button>
+              <button class="btn" onclick={() => (freshKey = null)}>Done</button>
+            </div>
+            <p class="muted hint">
+              Add it to your AI client:
+              <code class="cmd">claude mcp add --transport http kanban &lt;your-url&gt;/mcp --header "Authorization: Bearer &lt;key&gt;"</code>
+            </p>
+          </div>
+        {/if}
+
+        <div class="keygen">
+          <input
+            type="text"
+            bind:value={newKeyName}
+            placeholder="Key name (e.g. claude)"
+            aria-label="API key name"
+            disabled={busy}
+          />
+          <button class="btn btn-primary" onclick={generate} disabled={busy}>
+            Generate key
+          </button>
+        </div>
+
+        {#if keysError}
+          <p class="err">{keysError}</p>
+        {/if}
+
+        {#if keys.length > 0}
+          <ul class="keys">
+            {#each keys as k (k.id)}
+              <li class:revoked={k.revoked}>
+                <div class="keymeta">
+                  <span class="keyname">{k.name || 'Unnamed key'}</span>
+                  <span class="muted small">
+                    {k.revoked ? 'revoked' : k.last_used_at ? 'last used ' + k.last_used_at.slice(0, 10) : 'never used'}
+                  </span>
+                </div>
+                {#if !k.revoked}
+                  <button class="btn-link" onclick={() => revoke(k.id, k.name)} disabled={busy}>
+                    Revoke
+                  </button>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
     </div>
 
     <footer>
@@ -110,24 +227,116 @@
     font-size: 0.85rem;
     line-height: 1.4;
   }
-  .soon {
-    list-style: none;
-    padding: 0;
-    margin: 1.1rem auto 0;
-    display: inline-flex;
-    flex-direction: column;
-    gap: 0.45rem;
+  .ai-access {
+    margin-top: 1.25rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
     text-align: left;
-    color: var(--text-dim);
+  }
+  .ai-access h3 {
+    margin: 0 0 0.4rem;
+    font-size: 0.95rem;
+  }
+  .ai-access .note {
+    max-width: none;
+    margin: 0 0 0.85rem;
+  }
+  .keygen {
+    display: flex;
+    gap: 0.5rem;
+  }
+  .keygen input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.45rem 0.6rem;
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: inherit;
     font-size: 0.85rem;
   }
-  .soon .dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--border);
-    margin-right: 0.5rem;
+  .err {
+    color: var(--danger, #e5534b);
+    font-size: 0.8rem;
+    margin: 0.5rem 0 0;
+  }
+  .keys {
+    list-style: none;
+    padding: 0;
+    margin: 0.85rem 0 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .keys li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.45rem 0.6rem;
+    background: var(--bg-elev-2);
+    border-radius: var(--radius);
+  }
+  .keys li.revoked {
+    opacity: 0.5;
+  }
+  .keymeta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .keyname {
+    font-weight: 600;
+    font-size: 0.85rem;
+  }
+  .small {
+    font-size: 0.75rem;
+  }
+  .btn-link {
+    background: none;
+    border: none;
+    color: var(--danger, #e5534b);
+    cursor: pointer;
+    font-size: 0.8rem;
+    padding: 0.2rem 0.3rem;
+  }
+  .fresh {
+    margin: 0 0 0.85rem;
+    padding: 0.75rem;
+    background: var(--bg-elev-2);
+    border: 1px solid var(--accent, var(--border));
+    border-radius: var(--radius);
+  }
+  .fresh-label {
+    margin: 0 0 0.4rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+  .key {
+    display: block;
+    word-break: break-all;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.8rem;
+    padding: 0.4rem 0.5rem;
+    background: var(--bg);
+    border-radius: var(--radius);
+  }
+  .fresh-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.5rem;
+  }
+  .hint {
+    margin: 0.5rem 0 0;
+    font-size: 0.75rem;
+  }
+  .cmd {
+    display: block;
+    word-break: break-all;
+    margin-top: 0.3rem;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.72rem;
+    color: var(--text-dim);
   }
   footer {
     display: flex;

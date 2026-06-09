@@ -41,7 +41,8 @@ export default defineConfig({
     proxy: {
       '/auth': 'http://localhost:8000',
       '/sync': 'http://localhost:8000',
-      '/health': 'http://localhost:8000'
+      '/health': 'http://localhost:8000',
+      '/api': 'http://localhost:8000'
     }
   }
 });

@@ -60,6 +60,48 @@ export async function login(username: string, password: string): Promise<AuthRes
   return (await res.json()) as AuthResult;
 }
 
+// --- API keys (AI assistant access) ----------------------------------------
+
+export interface ApiKeyInfo {
+  id: string;
+  name: string;
+  created_at: string;
+  last_used_at: string | null;
+  revoked: boolean;
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function listApiKeys(): Promise<ApiKeyInfo[]> {
+  const res = await fetch(`${API_BASE}/auth/api-keys`, { headers: authHeaders() });
+  if (!res.ok) throw new Error(`Couldn't load API keys (${res.status})`);
+  return (await res.json()).keys as ApiKeyInfo[];
+}
+
+/** Create a key. The plaintext `key` is returned only once — show it immediately. */
+export async function createApiKey(
+  name: string
+): Promise<{ id: string; name: string; key: string }> {
+  const res = await fetch(`${API_BASE}/auth/api-keys`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ name })
+  });
+  if (!res.ok) throw new Error(`Couldn't create API key (${res.status})`);
+  return await res.json();
+}
+
+export async function revokeApiKey(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/auth/api-keys/${id}`, {
+    method: 'DELETE',
+    headers: authHeaders()
+  });
+  if (!res.ok) throw new Error(`Couldn't revoke API key (${res.status})`);
+}
+
 export async function postSync(payload: SyncPayload): Promise<SyncResult> {
   const token = getToken();
   const res = await fetch(`${API_BASE}/sync`, {

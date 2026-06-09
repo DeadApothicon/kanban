@@ -5,6 +5,7 @@ backend/.venv/
 backend/.env
 
 # Python
+.venv/
 __pycache__/
 *.pyc
 .pytest_cache/

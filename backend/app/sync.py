@@ -97,6 +97,9 @@ def _serialize_card(r: sqlite3.Row) -> dict[str, Any]:
         "position": r["position"], "title": r["title"], "notes": r["notes"],
         "priority": r["priority"], "due_date": r["due_date"],
         "tags": json.loads(r["tags"] or "[]"),
+        # Read-only: server-owned, set only by the assistant API. Kept out of
+        # _CARD_COLS so client sync writes never overwrite it.
+        "origin": r["origin"],
         "created_at": r["created_at"], "updated_at": r["updated_at"],
         "deleted": bool(r["deleted"]),
     }

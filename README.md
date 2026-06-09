@@ -12,10 +12,12 @@ frontend; FastAPI + SQLite on the backend. Deployed as two Docker containers
 ## Layout
 
 ```
-backend/             FastAPI app, SQLite schema, auth, sync endpoint, tests
+backend/             FastAPI app, SQLite schema, auth, sync + assistant API, tests
 frontend/            SvelteKit PWA (Dexie data layer, sync client, board UI)
-docker-compose.yml   backend + static-frontend containers (127.0.0.1-bound)
-deploy/Caddyfile.snippet   host Caddy block to front the two containers
+mcp-server/          Hosted MCP server (streamable HTTP) for AI assistant access
+docs/INSTALL.md      Step-by-step fresh installation guide (stack + Caddy + MCP)
+docker-compose.yml   backend + frontend + mcp containers (127.0.0.1-bound)
+deploy/Caddyfile.snippet   host Caddy block to front the three containers
 ```
 
 ## Data model
@@ -63,27 +65,32 @@ syncs automatically (on open, on reconnect, and on a light interval).
 
 ## Production deploy
 
-Topology: **Portainer** manages the `backend` and `frontend` containers; an
-**existing host Caddy** reverse-proxies to them and terminates TLS. Both
+> **New here? Follow the step-by-step [fresh installation guide](docs/INSTALL.md)**
+> (stack + Caddy + account + AI/MCP access). The summary below is the topology.
+
+Topology: **Portainer** manages the `backend`, `frontend`, and `mcp` containers; an
+**existing host Caddy** reverse-proxies to them and terminates TLS. All three
 containers bind to `127.0.0.1` only, so nothing is exposed except through Caddy.
 
 ```
 browser ──TLS──▶ host Caddy (kanban.example.com)
-                  ├─ /auth/*, /sync, /health ─▶ 127.0.0.1:8011  backend (FastAPI)
-                  └─ everything else          ─▶ 127.0.0.1:3011  frontend (static PWA)
+                  ├─ /auth/*, /sync, /health, /api/* ─▶ 127.0.0.1:8011  backend  (FastAPI)
+                  ├─ /mcp, /mcp/*                     ─▶ 127.0.0.1:9011  mcp      (AI access)
+                  └─ everything else                  ─▶ 127.0.0.1:3011  frontend (static PWA)
 ```
 
 The app is **same-origin**: the browser calls `/auth` and `/sync` on the same host,
 and Caddy routes those to the backend. The frontend container only serves the
-static PWA shell (with SPA fallback); it does no API routing.
+static PWA shell (with SPA fallback); it does no API routing. The `mcp` container
+exposes the assistant API to AI clients (see [AI assistant access](#ai-assistant-access)).
 
 ### 1. Portainer (deploy from Git)
 
 **Stacks → Add stack → Repository**, point it at this repo, **Compose path** =
 `docker-compose.yml`. No env vars are required (set `JWT_SECRET`, `BACKEND_PORT`,
-or `FRONTEND_PORT` in the Environment panel only to override defaults). The stack
-builds the `backend` + `frontend` images and persists data in the `kanban-prod-data`
-named volume.
+`FRONTEND_PORT`, or `MCP_PORT` in the Environment panel only to override defaults).
+The stack builds the `backend`, `frontend`, and `mcp` images and persists data in
+the `kanban-prod-data` named volume.
 
 - Needs a **standalone Docker** environment (Portainer builds from the `build:`
   contexts). Docker **Swarm** doesn't support `build:` — there you'd use pre-built
@@ -97,12 +104,15 @@ named volume.
 
 Add the block from [`deploy/Caddyfile.snippet`](deploy/Caddyfile.snippet) to your
 host Caddyfile — change `kanban.example.com` to your domain — then `caddy reload`
-(or `systemctl reload caddy`). Caddy provisions TLS automatically. If you change
-`BACKEND_PORT` / `FRONTEND_PORT`, update the upstream ports in the snippet to match.
+(or `systemctl reload caddy`). Caddy provisions TLS automatically. The snippet routes
+`/auth/*`, `/sync`, `/health`, `/api/*` to the backend and `/mcp` to the MCP server;
+if you change any `*_PORT`, update the matching upstream ports in the snippet.
 
 ### 3. First run
 
-Open the site and complete the **first-run setup** (username + password). Done.
+Open the site and complete the **first-run setup** (username + password). To enable
+AI access, generate a key under **Account → AI access** and register it with your AI
+client — full walkthrough in the [fresh installation guide](docs/INSTALL.md#step-5--connect-your-ai-client).
 
 ## How sync works
 
@@ -129,3 +139,45 @@ tokens stay valid across restarts.
 
 Admin mode is a separate per-device `localStorage` toggle (a fat-finger guard for
 structural edits — not a security boundary).
+
+## AI assistant access
+
+AI models (Claude Code, Cowork) can read and update the board directly — pull the
+tasks in a bucket to draft a brief, then move cards forward and add new ones — so
+you don't copy-paste between windows. Two pieces ship for this:
+
+- a constrained REST surface under `/api/*` on the backend, and
+- a hosted **MCP server** (the `mcp` container) that exposes those as native tools
+  over streamable HTTP at `/mcp`.
+
+Both share the same write machinery as `/sync`, so AI changes get a `seq` and sync
+to the PWA on its next pull.
+
+**Setup (no local install):**
+
+1. In the app, open **Account → AI access → Generate key** and copy the `kpm_…`
+   key (shown once). Keys are stored hashed (SHA-256); minting/revoking is
+   restricted to the signed-in user (an API key can't manage keys).
+2. Register with your AI client:
+
+   ```bash
+   claude mcp add --transport http kanban https://<your-host>/mcp \
+     --header "Authorization: Bearer kpm_..."
+   ```
+
+   The MCP server passes your key through to the backend, which validates it.
+   (CLI fallback for key management without the UI:
+   `cd backend && .venv/bin/python -m scripts.manage_api_keys mint|list|revoke`.)
+
+**Guardrails** (enforced server-side) — cards created via the API are stamped
+`origin='ai'`. The assistant may **move any card** between buckets and **create**
+projects/buckets/cards, but may only **edit content of / delete cards it created**;
+touching a user card returns `403`.
+
+**Endpoints** — `GET /api/projects`, `GET /api/projects/{name|id}?bucket=…`,
+`GET /api/cards/{id}`, `POST /api/projects`, `POST /api/buckets`, `POST /api/cards`,
+`POST /api/cards/{id}/move`, `PATCH /api/cards/{id}`, `DELETE /api/cards/{id}`.
+Projects and buckets resolve by id or case-insensitive name (ambiguous name → 409).
+
+The Caddy snippet routes `/api/*` to the backend and `/mcp` to the MCP container.
+See [mcp-server/README.md](mcp-server/README.md) for client registration details.

@@ -66,6 +66,47 @@ class SyncResponse(BaseModel):
     cards: List[dict[str, Any]]
 
 
+# --- assistant API (AI read/write) -----------------------------------------
+
+
+class CreateProjectRequest(BaseModel):
+    name: str
+
+
+class CreateBucketRequest(BaseModel):
+    project: str  # id or name
+    name: str
+    position: Optional[int] = None
+
+
+class CreateCardRequest(BaseModel):
+    project: str  # id or name
+    bucket: str   # id or name
+    title: str
+    notes: str = ""
+    priority: str = "none"
+    due_date: Optional[str] = None
+    tags: List[str] = Field(default_factory=list)
+
+
+class MoveCardRequest(BaseModel):
+    to_bucket: str  # id or name (resolved within the card's project)
+
+
+class EditCardRequest(BaseModel):
+    """All fields optional — only provided fields are changed."""
+
+    title: Optional[str] = None
+    notes: Optional[str] = None
+    priority: Optional[str] = None
+    due_date: Optional[str] = None
+    tags: Optional[List[str]] = None
+
+
+class ApiKeyCreateRequest(BaseModel):
+    name: str = "AI assistant"
+
+
 class AuthStatus(BaseModel):
     configured: bool
 

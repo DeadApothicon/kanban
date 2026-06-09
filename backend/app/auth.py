@@ -6,8 +6,10 @@ otherwise generated and persisted in `settings` so sessions survive restarts.
 """
 from __future__ import annotations
 
+import hashlib
 import secrets
 import time
+import uuid
 from datetime import datetime, timezone
 
 import jwt
@@ -77,6 +79,70 @@ def verify_login(username: str, password: str) -> bool:
         return False
 
 
+# --- API keys (machine / AI access) ----------------------------------------
+
+# Plaintext keys carry this prefix so require_auth can route a credential to the
+# API-key path vs. the JWT path without a decode attempt.
+API_KEY_PREFIX = "kpm_"
+
+
+def _hash_key(plaintext: str) -> str:
+    """Keys are high-entropy random tokens, so a fast SHA-256 is sufficient
+    (and avoids argon2's deliberate cost on every authenticated request)."""
+    return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
+
+
+def create_api_key(name: str) -> tuple[str, str]:
+    """Mint a new API key. Returns (id, plaintext). The plaintext is shown once
+    and never recoverable — only its hash is stored."""
+    key_id = str(uuid.uuid4())
+    plaintext = API_KEY_PREFIX + secrets.token_urlsafe(32)
+    with write_transaction() as conn:
+        conn.execute(
+            "INSERT INTO api_keys (id, name, key_hash, created_at) VALUES (?, ?, ?, ?)",
+            (key_id, name.strip(), _hash_key(plaintext), _now_iso()),
+        )
+    return key_id, plaintext
+
+
+def verify_api_key(plaintext: str) -> str | None:
+    """Return the key name if the plaintext matches a live key, else None.
+    Also stamps last_used_at for observability."""
+    if not plaintext.startswith(API_KEY_PREFIX):
+        return None
+    key_hash = _hash_key(plaintext)
+    with write_transaction() as conn:
+        row = conn.execute(
+            "SELECT id, name, revoked FROM api_keys WHERE key_hash = ?", (key_hash,)
+        ).fetchone()
+        if row is None or row["revoked"]:
+            return None
+        conn.execute(
+            "UPDATE api_keys SET last_used_at = ? WHERE id = ?", (_now_iso(), row["id"])
+        )
+        return row["name"] or "api-key"
+
+
+def list_api_keys() -> list[dict]:
+    with connection() as conn:
+        return [
+            {
+                "id": r["id"], "name": r["name"], "created_at": r["created_at"],
+                "last_used_at": r["last_used_at"], "revoked": bool(r["revoked"]),
+            }
+            for r in conn.execute(
+                "SELECT id, name, created_at, last_used_at, revoked FROM api_keys "
+                "ORDER BY created_at"
+            )
+        ]
+
+
+def revoke_api_key(key_id: str) -> bool:
+    with write_transaction() as conn:
+        cur = conn.execute("UPDATE api_keys SET revoked = 1 WHERE id = ?", (key_id,))
+        return cur.rowcount > 0
+
+
 # --- token signing ---------------------------------------------------------
 
 _jwt_secret_cache: str | None = None
@@ -122,6 +188,44 @@ def require_auth(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing bearer token",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+    # API keys (used by the assistant API / MCP server) are routed by prefix.
+    if creds.credentials.startswith(API_KEY_PREFIX):
+        name = verify_api_key(creds.credentials)
+        if name is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or revoked API key",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return name
+    try:
+        payload = _decode(creds.credentials)
+    except jwt.PyJWTError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return payload.get("sub", "owner")
+
+
+def require_jwt(
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> str:
+    """Like require_auth but rejects API keys — for endpoints only the logged-in
+    human (UI) may use, e.g. minting/revoking API keys. Prevents an assistant
+    API key from escalating to manage keys."""
+    if creds is None or not creds.credentials:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if creds.credentials.startswith(API_KEY_PREFIX):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="API keys cannot manage API keys. Use the web UI (signed in).",
         )
     try:
         payload = _decode(creds.credentials)

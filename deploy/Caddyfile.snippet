@@ -10,9 +10,18 @@ kanban.example.com {
 	encode zstd gzip
 
 	# API -> FastAPI backend (BACKEND_PORT, default 8011).
-	@api path /auth/* /sync /health
+	# /api/* is the AI assistant API (read/write board access via API key).
+	@api path /auth/* /sync /health /api/*
 	handle @api {
 		reverse_proxy 127.0.0.1:8011
+	}
+
+	# /mcp -> hosted MCP server (MCP_PORT, default 9011) for AI clients.
+	# Connect with: claude mcp add --transport http kanban https://<host>/mcp \
+	#                 --header "Authorization: Bearer kpm_..."
+	@mcp path /mcp /mcp/*
+	handle @mcp {
+		reverse_proxy 127.0.0.1:9011
 	}
 
 	# Everything else -> static PWA frontend (FRONTEND_PORT, default 3011).
