@@ -1,14 +1,13 @@
-# Kanban MCP server (hosted, streamable HTTP)
+# Kanban MCP server (hosted, streamable HTTP + OAuth)
 
-Exposes the Kanban **assistant API** to AI models (Claude Code, Cowork) as MCP
+Exposes the Kanban **assistant API** to AI models (Cowork, Claude Code) as MCP
 tools over streamable HTTP, so you can read and update the board in conversation
 instead of copy-pasting between windows.
 
-It runs as its own small service in the stack (its `mcp`/Starlette dependencies
-are deliberately isolated from the FastAPI backend). Caddy routes `/mcp` to it.
-It holds **no secret of its own** — the caller's API key (sent in the
-`Authorization` header) is passed straight through to the backend, which
-validates it.
+It runs as its own container in the stack (its `mcp`/Starlette dependencies are
+deliberately isolated from the FastAPI backend). AI clients connect to `/mcp` and
+**authenticate with OAuth 2.1** — they sign in with your existing Kanban account.
+Once signed in, the server calls the backend `/api/*` with a **service key**.
 
 ## What the AI can do
 
@@ -27,43 +26,72 @@ validates it.
 Guardrails are enforced **server-side**: the assistant may move any card, but
 editing the content of or deleting a *user-created* card returns a 403.
 
-## Setup (Docker — the normal path)
+## How auth works
 
-The `mcp` service is part of `docker-compose.yml`; `docker compose up -d --build`
-(or the Portainer stack) starts it alongside the backend and frontend. Then:
+OAuth gates *who* may use the MCP server; a service key is *how* it talks to the
+backend.
 
-1. **Generate an API key in the app** — open **Account → AI access → Generate key**
-   and copy the `kpm_…` key (shown once).
+1. The client hits `/mcp` with no token → `401` pointing at the OAuth metadata.
+2. It discovers the authorization server, registers (dynamic client registration),
+   and opens a browser to `/authorize`.
+3. The server shows a **sign-in page**; you enter your Kanban username/password
+   (verified against the backend's `/auth/login`).
+4. The client receives an access token (PKCE, short-lived + refresh) and uses it
+   on every `/mcp` request.
+5. The tools call the backend `/api/*` with the configured **service key**.
 
-2. **Register the server with your AI client** — no local install, just a URL:
+Registered clients and tokens persist in a SQLite file on a volume, so you don't
+re-authorize after every restart.
 
-   ```bash
-   claude mcp add --transport http kanban https://<your-kanban-host>/mcp \
-     --header "Authorization: Bearer kpm_your_key_here"
-   ```
+## Setup (Docker)
 
-   For **Cowork**, add a remote MCP connector with the same URL and
-   `Authorization: Bearer kpm_…` header.
+The `mcp` service is part of `docker-compose.yml`. Configure two env values
+(in your stack's Environment panel or `.env`):
 
-That's it — identical on every machine, no Python venv, no file paths.
+- **`MCP_PUBLIC_URL`** — the public base URL clients reach, e.g.
+  `https://kanban.example.com` (no `/mcp` suffix). Required: it's the OAuth issuer
+  and redirect base.
+- **`KANBAN_MCP_SERVICE_KEY`** — a `kpm_` key the server uses to call the backend.
+  Generate it once in the app: **Account → AI access → Generate key**.
+
+Then `docker compose up -d --build` (or redeploy the Portainer stack), and add the
+`/mcp` + OAuth routes to your host Caddy (see `deploy/Caddyfile.snippet`).
+
+### Connect a client
+
+**Claude Code** — no header needed; it runs the OAuth sign-in:
+
+```bash
+claude mcp add --transport http kanban https://kanban.example.com/mcp
+# opens a browser → sign in with your Kanban account
+```
+
+**Cowork** — **Customize → Connectors → "+" → Add custom connector**, URL
+`https://kanban.example.com/mcp`, **Add**, then **Connect** and sign in.
 
 ## Local development
 
 ```bash
-# backend on :8000 (see ../backend), then:
+# backend on :8000 (see ../backend), with an account created and a service key minted
 cd mcp-server
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-KANBAN_API_URL=http://localhost:8000 .venv/bin/python server.py   # serves /mcp on :9000
+KANBAN_API_URL=http://localhost:8000 \
+KANBAN_API_KEY=kpm_your_service_key \
+MCP_PUBLIC_URL=http://localhost:9000 \
+.venv/bin/python server.py      # serves /mcp + OAuth on :9000
 ```
 
-Then `claude mcp add --transport http kanban http://localhost:9000/mcp --header "Authorization: Bearer kpm_…"`.
+Then `claude mcp add --transport http kanban http://localhost:9000/mcp`.
 
 ## Configuration
 
 | Env | Default | Meaning |
 | --- | --- | --- |
-| `KANBAN_API_URL` | `http://localhost:8000` | Backend base URL (`http://backend:8000` inside the compose network) |
+| `KANBAN_API_URL` | `http://localhost:8000` | Backend base URL (`http://backend:8000` in compose) |
+| `KANBAN_API_KEY` | — | Service `kpm_` key used to call the backend (**required**) |
+| `MCP_PUBLIC_URL` | `http://localhost:9000` | Public base URL = OAuth issuer + redirect base (**set for remote use**) |
 | `MCP_PORT` | `9000` | Port the server listens on |
+| `MCP_OAUTH_DB` | `oauth.db` | SQLite file for OAuth clients/tokens (`/data/oauth.db` in compose) |
 
 ## Example
 

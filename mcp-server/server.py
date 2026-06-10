@@ -1,49 +1,58 @@
-"""Hosted MCP server for the Kanban assistant API (streamable HTTP transport).
+"""Hosted MCP server for the Kanban assistant API (streamable HTTP + OAuth).
 
-Runs as its own small service (its `mcp`/Starlette deps are deliberately kept out
-of the FastAPI backend, whose pinned Starlette is older). Caddy routes ``/mcp`` to
-it; AI clients connect with::
+AI clients (Cowork, Claude Code) connect to ``/mcp`` and authenticate via OAuth
+2.1 — they sign in with the existing Kanban account (see oauth_provider.py). The
+MCP SDK supplies the OAuth endpoints, metadata, PKCE, and bearer-token validation;
+this module wires them up and exposes the board tools.
 
-    claude mcp add --transport http kanban https://<host>/mcp \
-        --header "Authorization: Bearer kpm_..."
-
-Auth is **passed through**: the caller's API key (from the Authorization header)
-is forwarded to the backend ``/api/*`` endpoints, which validate it. This server
-holds no secret of its own and is fully stateless.
+Once a request is authenticated, the tools call the backend ``/api/*`` using a
+single **service API key** (KANBAN_API_KEY) — OAuth gates *who* may use the MCP
+server; the service key is *how* it talks to the backend.
 
 Config via environment:
-    KANBAN_API_URL   backend base URL (default http://localhost:8000;
-                     http://backend:8000 inside the docker network)
+    KANBAN_API_URL   backend base URL (http://backend:8000 inside the compose network)
+    KANBAN_API_KEY   a kpm_ service key (mint once in the app: Account -> AI access)
+    MCP_PUBLIC_URL   public base URL the clients reach, e.g. https://kanban.example.com
+                     (no /mcp suffix). Default http://localhost:9000 for local dev.
     MCP_PORT         port to listen on (default 9000)
+    MCP_OAUTH_DB     path to the OAuth state SQLite file (default oauth.db)
 """
 from __future__ import annotations
 
-import contextvars
 import os
 
 import httpx
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.fastmcp import FastMCP
-from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
+
+from oauth_provider import KanbanOAuthProvider, make_login_routes
 
 API_URL = os.environ.get("KANBAN_API_URL", "http://localhost:8000").rstrip("/")
+API_KEY = os.environ.get("KANBAN_API_KEY", "")
+PUBLIC_URL = os.environ.get("MCP_PUBLIC_URL", "http://localhost:9000").rstrip("/")
 MCP_PORT = int(os.environ.get("MCP_PORT", "9000"))
-API_KEY_PREFIX = "kpm_"
+OAUTH_DB = os.environ.get("MCP_OAUTH_DB", "oauth.db")
 
-# Per-request API key, set by the auth middleware and read by the tools.
-_current_key: contextvars.ContextVar[str | None] = contextvars.ContextVar(
-    "kanban_api_key", default=None
+provider = KanbanOAuthProvider(db_path=OAUTH_DB, public_url=PUBLIC_URL, backend_url=API_URL)
+
+mcp = FastMCP(
+    "kanban",
+    stateless_http=True,
+    json_response=True,
+    auth_server_provider=provider,
+    auth=AuthSettings(
+        issuer_url=PUBLIC_URL,
+        resource_server_url=f"{PUBLIC_URL}/mcp",
+        client_registration_options=ClientRegistrationOptions(enabled=True),
+    ),
 )
-
-mcp = FastMCP("kanban", stateless_http=True, json_response=True)
 
 
 def _backend(method: str, path: str, **kwargs) -> dict | list:
-    key = _current_key.get()
-    if not key:
-        raise RuntimeError("No API key in request context.")
+    if not API_KEY:
+        raise RuntimeError("KANBAN_API_KEY is not configured on the MCP server.")
     with httpx.Client(
-        base_url=API_URL, headers={"Authorization": f"Bearer {key}"}, timeout=15.0
+        base_url=API_URL, headers={"Authorization": f"Bearer {API_KEY}"}, timeout=15.0
     ) as client:
         resp = client.request(method, path, **kwargs)
     if resp.status_code >= 400:
@@ -162,42 +171,11 @@ def delete_card(card_id: str) -> dict:
     return _backend("DELETE", f"/api/cards/{card_id}")
 
 
-# --- auth passthrough middleware -------------------------------------------
-
-
-class ApiKeyMiddleware:
-    """Pure-ASGI middleware: require a `kpm_` bearer key and stash it in a
-    contextvar for the tools. Pure ASGI (not BaseHTTPMiddleware) so the
-    contextvar reliably propagates into the request handler."""
-
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        headers = {k.lower(): v for k, v in scope.get("headers") or []}
-        auth = headers.get(b"authorization", b"").decode()
-        token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
-        if not token.startswith(API_KEY_PREFIX):
-            await JSONResponse(
-                {"error": "Missing or invalid API key. Provide an "
-                          "'Authorization: Bearer kpm_...' header."},
-                status_code=401,
-            )(scope, receive, send)
-            return
-        reset = _current_key.set(token)
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            _current_key.reset(reset)
-
-
-# streamable_http_app() carries the session-manager lifespan; wrapping it in a
-# pure-ASGI middleware preserves that lifespan (non-http scopes pass straight
-# through).
-app = ApiKeyMiddleware(mcp.streamable_http_app())
+# streamable_http_app() carries the OAuth routes + session-manager lifespan; we
+# add the interactive login page used by the authorize step.
+app = mcp.streamable_http_app()
+for route in make_login_routes(provider):
+    app.router.routes.append(route)
 
 
 if __name__ == "__main__":

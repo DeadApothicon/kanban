@@ -44,8 +44,9 @@ services:
       start_period: 10s
 
   # Hosted MCP server: exposes the assistant API to AI clients (Claude Code,
-  # Cowork) over streamable HTTP. Caddy routes /mcp here. It holds no secret —
-  # the caller's API key (Authorization header) is passed through to the backend.
+  # Cowork) over streamable HTTP at /mcp, with OAuth 2.1 sign-in. Clients
+  # authenticate with the Kanban account; the server calls the backend with a
+  # service key (KANBAN_MCP_SERVICE_KEY). Caddy routes /mcp + the OAuth paths here.
   mcp:
     build: ./mcp-server
     container_name: kanban-mcp
@@ -55,7 +56,17 @@ services:
     environment:
       # Reach the backend over the internal compose network.
       KANBAN_API_URL: http://backend:8000
+      # Service key the MCP server uses to call the backend /api (mint one in the
+      # app: Account -> AI access). Required.
+      KANBAN_API_KEY: ${KANBAN_MCP_SERVICE_KEY:-}
+      # Public base URL clients reach (no /mcp suffix), e.g. https://kanban.example.com.
+      # REQUIRED for remote use — it's the OAuth issuer + redirect base.
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
       MCP_PORT: "9000"
+      # OAuth state (registered clients + tokens) persists across restarts.
+      MCP_OAUTH_DB: /data/oauth.db
+    volumes:
+      - kanban-mcp-data:/data
     ports:
       # Container listens on 9000; Caddy proxies to 127.0.0.1:${MCP_PORT}.
       - "127.0.0.1:${MCP_PORT:-9011}:9000"
@@ -64,3 +75,6 @@ volumes:
   kanban-data:
     # Pinned so production data never shares a volume with anything else.
     name: kanban-prod-data
+  kanban-mcp-data:
+    # OAuth state for the MCP server (registered clients + tokens).
+    name: kanban-mcp-data

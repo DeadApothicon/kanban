@@ -99,14 +99,17 @@
       <div class="ai-access">
         <h3>AI access</h3>
         <p class="muted note">
-          Generate an API key so AI assistants (Claude Code, Cowork) can read and
-          update this board via the Kanban MCP server. They can move cards and add
-          new ones, but can't edit or delete cards you created.
+          AI assistants (Claude Code, Cowork) connect to your board via the Kanban
+          MCP server and <strong>sign in with this account</strong> — they can move
+          cards and add new ones, but can't edit or delete cards you created.
+          Generate a <strong>service key</strong> below and set it as the MCP
+          server's <code class="inline">KANBAN_MCP_SERVICE_KEY</code>. This is a
+          one-time server-config step; your AI clients never need the key.
         </p>
 
         {#if freshKey}
           <div class="fresh" role="status">
-            <p class="fresh-label">Your new key — copy it now, it won't be shown again:</p>
+            <p class="fresh-label">Your service key — copy it now, it won't be shown again:</p>
             <code class="key">{freshKey}</code>
             <div class="fresh-actions">
               <button class="btn btn-primary" onclick={copyKey}>
@@ -115,8 +118,10 @@
               <button class="btn" onclick={() => (freshKey = null)}>Done</button>
             </div>
             <p class="muted hint">
-              Add it to your AI client:
-              <code class="cmd">claude mcp add --transport http kanban &lt;your-url&gt;/mcp --header "Authorization: Bearer &lt;key&gt;"</code>
+              Set it on the MCP server (e.g. in your stack's environment):
+              <code class="cmd">KANBAN_MCP_SERVICE_KEY={freshKey}</code>
+              Then connect a client by signing in:
+              <code class="cmd">claude mcp add --transport http kanban &lt;your-url&gt;/mcp</code>
             </p>
           </div>
         {/if}
@@ -337,6 +342,13 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 0.72rem;
     color: var(--text-dim);
+  }
+  code.inline {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.85em;
+    background: var(--bg-elev-2);
+    padding: 0.05rem 0.3rem;
+    border-radius: 5px;
   }
   footer {
     display: flex;

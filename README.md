@@ -151,23 +151,23 @@ you don't copy-paste between windows. Two pieces ship for this:
   over streamable HTTP at `/mcp`.
 
 Both share the same write machinery as `/sync`, so AI changes get a `seq` and sync
-to the PWA on its next pull.
+to the PWA on its next pull. **Clients authenticate via OAuth 2.1** — they sign in
+with your Kanban account; the MCP server then calls the backend with a service key.
 
-**Setup (no local install):**
+**Setup** (full walkthrough in the [installation guide](docs/INSTALL.md#step-4--configure-the-mcp-server-service-key--public-url)):
 
-1. In the app, open **Account → AI access → Generate key** and copy the `kpm_…`
-   key (shown once). Keys are stored hashed (SHA-256); minting/revoking is
-   restricted to the signed-in user (an API key can't manage keys).
-2. Register with your AI client:
+1. In the app, **Account → AI access → Generate key** — copy the `kpm_…` key
+   (shown once, stored hashed). Set it as the `mcp` service's
+   `KANBAN_MCP_SERVICE_KEY`, and set `MCP_PUBLIC_URL` to your domain.
+2. Connect a client by **signing in** (no key in the client):
 
    ```bash
-   claude mcp add --transport http kanban https://<your-host>/mcp \
-     --header "Authorization: Bearer kpm_..."
+   # Claude Code — opens a browser to sign in:
+   claude mcp add --transport http kanban https://<your-host>/mcp
    ```
 
-   The MCP server passes your key through to the backend, which validates it.
-   (CLI fallback for key management without the UI:
-   `cd backend && .venv/bin/python -m scripts.manage_api_keys mint|list|revoke`.)
+   **Cowork:** Customize → Connectors → Add custom connector → URL
+   `https://<your-host>/mcp` → Connect → sign in.
 
 **Guardrails** (enforced server-side) — cards created via the API are stamped
 `origin='ai'`. The assistant may **move any card** between buckets and **create**
@@ -179,5 +179,6 @@ touching a user card returns `403`.
 `POST /api/cards/{id}/move`, `PATCH /api/cards/{id}`, `DELETE /api/cards/{id}`.
 Projects and buckets resolve by id or case-insensitive name (ambiguous name → 409).
 
-The Caddy snippet routes `/api/*` to the backend and `/mcp` to the MCP container.
-See [mcp-server/README.md](mcp-server/README.md) for client registration details.
+The Caddy snippet routes `/api/*` to the backend and `/mcp` + the OAuth paths to
+the MCP container. See [mcp-server/README.md](mcp-server/README.md) for the OAuth
+flow and client registration details.

@@ -16,10 +16,13 @@ kanban.example.com {
 		reverse_proxy 127.0.0.1:8011
 	}
 
-	# /mcp -> hosted MCP server (MCP_PORT, default 9011) for AI clients.
-	# Connect with: claude mcp add --transport http kanban https://<host>/mcp \
-	#                 --header "Authorization: Bearer kpm_..."
-	@mcp path /mcp /mcp/*
+	# Hosted MCP server (MCP_PORT, default 9011) + its OAuth 2.1 endpoints, for AI
+	# clients (Cowork, Claude Code). Clients sign in with the Kanban account.
+	# Connect with: claude mcp add --transport http kanban https://<host>/mcp
+	# (or in Cowork: add a custom connector with URL https://<host>/mcp).
+	@mcp path /mcp /mcp/* /oauth-login /authorize /token /register \
+		/.well-known/oauth-authorization-server /.well-known/oauth-authorization-server/* \
+		/.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/*
 	handle @mcp {
 		reverse_proxy 127.0.0.1:9011
 	}
