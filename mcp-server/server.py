@@ -24,6 +24,7 @@ import httpx
 from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 from oauth_provider import (
     METADATA_PATHS,
@@ -53,6 +54,11 @@ mcp = FastMCP(
         resource_server_url=f"{PUBLIC_URL}/mcp",
         client_registration_options=ClientRegistrationOptions(enabled=True),
     ),
+    # The transport's DNS-rebinding protection (a localhost-server defense) checks
+    # the Host/Origin against an allowlist and would 421 the proxied public Host.
+    # Behind a TLS reverse proxy with OAuth bearer auth on /mcp, that proxy + the
+    # token are the security boundary, so the localhost check is disabled.
+    transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
 
 
