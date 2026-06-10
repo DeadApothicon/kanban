@@ -5,15 +5,14 @@ AI clients (Cowork, Claude Code) connect to ``/mcp`` and authenticate via OAuth
 MCP SDK supplies the OAuth endpoints, metadata, PKCE, and bearer-token validation;
 this module wires them up and exposes the board tools.
 
-Once a request is authenticated, the tools call the backend ``/api/*`` using a
-single **service API key** (KANBAN_API_KEY) — OAuth gates *who* may use the MCP
-server; the service key is *how* it talks to the backend.
+Once a request is authenticated, the tools call the backend ``/api/*`` as the
+**signed-in user** — the JWT obtained during the OAuth login is reused (no service
+key to configure).
 
-Config via environment:
-    KANBAN_API_URL   backend base URL (http://backend:8000 inside the compose network)
-    KANBAN_API_KEY   a kpm_ service key (mint once in the app: Account -> AI access)
-    MCP_PUBLIC_URL   public base URL the clients reach, e.g. https://kanban.example.com
-                     (no /mcp suffix). Default http://localhost:9000 for local dev.
+Config via environment (all optional — the standard deploy needs none):
+    KANBAN_API_URL   backend base URL (default http://backend:8000 in compose)
+    MCP_PUBLIC_URL   OPTIONAL override for the public base URL. Normally the URL is
+                     auto-derived per-request from the proxy's forwarded headers.
     MCP_PORT         port to listen on (default 9000)
     MCP_OAUTH_DB     path to the OAuth state SQLite file (default oauth.db)
 """
@@ -22,14 +21,23 @@ from __future__ import annotations
 import os
 
 import httpx
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.fastmcp import FastMCP
 
-from oauth_provider import KanbanOAuthProvider, make_login_routes
+from oauth_provider import (
+    METADATA_PATHS,
+    KanbanOAuthProvider,
+    ResourceMetadataMiddleware,
+    make_login_routes,
+    make_metadata_routes,
+)
 
 API_URL = os.environ.get("KANBAN_API_URL", "http://localhost:8000").rstrip("/")
-API_KEY = os.environ.get("KANBAN_API_KEY", "")
-PUBLIC_URL = os.environ.get("MCP_PUBLIC_URL", "http://localhost:9000").rstrip("/")
+# MCP_PUBLIC_URL is an optional override; normally the public URL is auto-derived
+# per-request from the proxy's forwarded headers (see oauth_provider metadata).
+OVERRIDE_PUBLIC_URL = os.environ.get("MCP_PUBLIC_URL")
+PUBLIC_URL = (OVERRIDE_PUBLIC_URL or "http://localhost:9000").rstrip("/")
 MCP_PORT = int(os.environ.get("MCP_PORT", "9000"))
 OAUTH_DB = os.environ.get("MCP_OAUTH_DB", "oauth.db")
 
@@ -49,10 +57,14 @@ mcp = FastMCP(
 
 
 def _backend(method: str, path: str, **kwargs) -> dict | list:
-    if not API_KEY:
-        raise RuntimeError("KANBAN_API_KEY is not configured on the MCP server.")
+    # Call the backend as the signed-in user, using the JWT captured during the
+    # OAuth login and stashed in the access token's claims — no service key.
+    token = get_access_token()
+    jwt = (token.claims or {}).get("backend_jwt") if token else None
+    if not jwt:
+        raise RuntimeError("Not authenticated — sign in again from your AI client.")
     with httpx.Client(
-        base_url=API_URL, headers={"Authorization": f"Bearer {API_KEY}"}, timeout=15.0
+        base_url=API_URL, headers={"Authorization": f"Bearer {jwt}"}, timeout=15.0
     ) as client:
         resp = client.request(method, path, **kwargs)
     if resp.status_code >= 400:
@@ -171,11 +183,19 @@ def delete_card(card_id: str) -> dict:
     return _backend("DELETE", f"/api/cards/{card_id}")
 
 
-# streamable_http_app() carries the OAuth routes + session-manager lifespan; we
-# add the interactive login page used by the authorize step.
+# streamable_http_app() carries the OAuth routes + session-manager lifespan.
 app = mcp.streamable_http_app()
-for route in make_login_routes(provider):
+
+# Replace the SDK's static OAuth metadata routes with request-derived ones, and
+# add the interactive login page used by the authorize step.
+app.router.routes[:] = [
+    r for r in app.router.routes if getattr(r, "path", None) not in METADATA_PATHS
+]
+for route in make_login_routes(provider) + make_metadata_routes(OVERRIDE_PUBLIC_URL):
     app.router.routes.append(route)
+
+# Advertise the request-derived resource-metadata URL on 401s.
+app = ResourceMetadataMiddleware(app, OVERRIDE_PUBLIC_URL)
 
 
 if __name__ == "__main__":

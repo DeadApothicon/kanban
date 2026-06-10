@@ -28,34 +28,29 @@ editing the content of or deleting a *user-created* card returns a 403.
 
 ## How auth works
 
-OAuth gates *who* may use the MCP server; a service key is *how* it talks to the
-backend.
+OAuth gates *who* may use the MCP server; once signed in, the server calls the
+backend **as that user** (reusing the JWT from the sign-in) — no service key.
 
 1. The client hits `/mcp` with no token → `401` pointing at the OAuth metadata.
 2. It discovers the authorization server, registers (dynamic client registration),
    and opens a browser to `/authorize`.
 3. The server shows a **sign-in page**; you enter your Kanban username/password
-   (verified against the backend's `/auth/login`).
-4. The client receives an access token (PKCE, short-lived + refresh) and uses it
-   on every `/mcp` request.
-5. The tools call the backend `/api/*` with the configured **service key**.
+   (verified against the backend's `/auth/login`, which returns a JWT).
+4. The client receives an access token (PKCE, short-lived + refresh); the backend
+   JWT is stashed in it and reused for `/api/*` calls.
 
-Registered clients and tokens persist in a SQLite file on a volume, so you don't
-re-authorize after every restart.
+The public URL (OAuth issuer, endpoints) is derived per-request from the reverse
+proxy's forwarded headers, so no public-URL config is needed. Registered clients
+and tokens persist in a SQLite file on a volume, so you don't re-authorize after
+every restart.
 
 ## Setup (Docker)
 
-The `mcp` service is part of `docker-compose.yml`. Configure two env values
-(in your stack's Environment panel or `.env`):
-
-- **`MCP_PUBLIC_URL`** — the public base URL clients reach, e.g.
-  `https://kanban.example.com` (no `/mcp` suffix). Required: it's the OAuth issuer
-  and redirect base.
-- **`KANBAN_MCP_SERVICE_KEY`** — a `kpm_` key the server uses to call the backend.
-  Generate it once in the app: **Account → AI access → Generate key**.
-
-Then `docker compose up -d --build` (or redeploy the Portainer stack), and add the
-`/mcp` + OAuth routes to your host Caddy (see `deploy/Caddyfile.snippet`).
+The `mcp` service is part of `docker-compose.yml`. **There's nothing to configure** —
+`docker compose up -d --build` (or redeploy the Portainer stack), then add the
+`/mcp` + OAuth routes to your host Caddy (see `deploy/Caddyfile.snippet`). If your
+proxy doesn't forward `Host`/`X-Forwarded-*`, set `MCP_PUBLIC_URL=https://your-domain`
+(no `/mcp`) as an override.
 
 ### Connect a client
 
@@ -69,27 +64,27 @@ claude mcp add --transport http kanban https://kanban.example.com/mcp
 **Cowork** — **Customize → Connectors → "+" → Add custom connector**, URL
 `https://kanban.example.com/mcp`, **Add**, then **Connect** and sign in.
 
+The app's **Account → AI access** panel shows your exact connection URL + commands.
+
 ## Local development
 
 ```bash
-# backend on :8000 (see ../backend), with an account created and a service key minted
+# backend on :8000 (see ../backend), with an account created
 cd mcp-server
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-KANBAN_API_URL=http://localhost:8000 \
-KANBAN_API_KEY=kpm_your_service_key \
-MCP_PUBLIC_URL=http://localhost:9000 \
-.venv/bin/python server.py      # serves /mcp + OAuth on :9000
+KANBAN_API_URL=http://localhost:8000 .venv/bin/python server.py   # /mcp + OAuth on :9000
 ```
 
 Then `claude mcp add --transport http kanban http://localhost:9000/mcp`.
 
 ## Configuration
 
+All optional — a standard deploy sets none of these.
+
 | Env | Default | Meaning |
 | --- | --- | --- |
 | `KANBAN_API_URL` | `http://localhost:8000` | Backend base URL (`http://backend:8000` in compose) |
-| `KANBAN_API_KEY` | — | Service `kpm_` key used to call the backend (**required**) |
-| `MCP_PUBLIC_URL` | `http://localhost:9000` | Public base URL = OAuth issuer + redirect base (**set for remote use**) |
+| `MCP_PUBLIC_URL` | auto-detected | Override for the public base URL; normally derived from the proxy's forwarded headers |
 | `MCP_PORT` | `9000` | Port the server listens on |
 | `MCP_OAUTH_DB` | `oauth.db` | SQLite file for OAuth clients/tokens (`/data/oauth.db` in compose) |
 

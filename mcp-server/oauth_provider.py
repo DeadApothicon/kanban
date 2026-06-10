@@ -61,9 +61,9 @@ class _Store:
                 CREATE TABLE IF NOT EXISTS clients (client_id TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS pending (txn TEXT PRIMARY KEY, params TEXT NOT NULL,
                     client_id TEXT NOT NULL, expires_at INTEGER NOT NULL);
-                CREATE TABLE IF NOT EXISTS codes (h TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS codes (h TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL, jwt TEXT);
                 CREATE TABLE IF NOT EXISTS access_tokens (h TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL);
-                CREATE TABLE IF NOT EXISTS refresh_tokens (h TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS refresh_tokens (h TEXT PRIMARY KEY, data TEXT NOT NULL, expires_at INTEGER NOT NULL, jwt TEXT);
                 """
             )
 
@@ -126,10 +126,14 @@ class KanbanOAuthProvider(
             client_id=client.client_id,
             expires_at=_now() + PENDING_TTL,
         )
-        return f"{self._public_url}/oauth-login?txn={txn}"
+        # Relative redirect — resolves against the public host the browser used,
+        # so the server needs no knowledge of its own public URL.
+        return f"/oauth-login?txn={txn}"
 
     # Called by the login route after the user authenticates successfully.
-    def complete_login(self, txn: str, subject: str) -> str:
+    # `backend_jwt` is the token from /auth/login; it's carried through to the
+    # access token so tools call the backend as the signed-in user (no service key).
+    def complete_login(self, txn: str, subject: str, backend_jwt: str) -> str:
         row = self._store.get("pending", "txn", txn)
         if row is None or row["expires_at"] < _now():
             raise ValueError("This sign-in request has expired. Start again from your AI client.")
@@ -151,16 +155,18 @@ class KanbanOAuthProvider(
         self._store.put(
             "codes", "h", _hash(code),
             data=auth_code.model_dump_json(), expires_at=auth_code.expires_at,
+            jwt=backend_jwt,
         )
         return construct_redirect_uri(str(params.redirect_uri), code=code, state=params.state)
 
-    async def verify_credentials(self, username: str, password: str) -> bool:
+    async def verify_credentials(self, username: str, password: str) -> str | None:
+        """Return the backend JWT if the credentials are valid, else None."""
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
                 f"{self._backend_url}/auth/login",
                 json={"username": username, "password": password},
             )
-        return resp.status_code == 200
+        return resp.json().get("token") if resp.status_code == 200 else None
 
     # --- authorization codes ------------------------------------------------
 
@@ -176,25 +182,30 @@ class KanbanOAuthProvider(
     async def exchange_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
     ) -> OAuthToken:
-        # Codes are single-use.
+        # Recover the backend JWT stored with the code, then consume the code.
+        row = self._store.get("codes", "h", _hash(authorization_code.code))
+        backend_jwt = row["jwt"] if row else None
         self._store.delete("codes", "h", _hash(authorization_code.code))
         return self._issue_tokens(
             client_id=client.client_id,
             scopes=authorization_code.scopes,
             resource=authorization_code.resource,
             subject=authorization_code.subject,
+            backend_jwt=backend_jwt,
         )
 
     # --- tokens -------------------------------------------------------------
 
     def _issue_tokens(
-        self, *, client_id: str, scopes: list[str], resource, subject
+        self, *, client_id: str, scopes: list[str], resource, subject, backend_jwt
     ) -> OAuthToken:
         access = secrets.token_urlsafe(32)
         refresh = secrets.token_urlsafe(32)
         access_rec = AccessToken(
             token=access, client_id=client_id, scopes=scopes,
             expires_at=_now() + ACCESS_TOKEN_TTL, resource=resource, subject=subject,
+            # The signed-in user's backend JWT — read by the tools to call /api.
+            claims={"backend_jwt": backend_jwt} if backend_jwt else {},
         )
         refresh_rec = RefreshToken(
             token=refresh, client_id=client_id, scopes=scopes,
@@ -208,6 +219,7 @@ class KanbanOAuthProvider(
         self._store.put(
             "refresh_tokens", "h", _hash(refresh),
             data=refresh_rec.model_dump_json(), expires_at=refresh_rec.expires_at,
+            jwt=backend_jwt,
         )
         return OAuthToken(
             access_token=access,
@@ -238,13 +250,17 @@ class KanbanOAuthProvider(
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
-        # Rotate the refresh token (OAuth 2.1 requirement for public clients).
+        # Carry the backend JWT forward, then rotate the refresh token (OAuth 2.1
+        # requirement for public clients).
+        row = self._store.get("refresh_tokens", "h", _hash(refresh_token.token))
+        backend_jwt = row["jwt"] if row else None
         self._store.delete("refresh_tokens", "h", _hash(refresh_token.token))
         return self._issue_tokens(
             client_id=client.client_id,
             scopes=scopes or refresh_token.scopes,
-            resource=self._resource,
+            resource=None,
             subject=refresh_token.subject,
+            backend_jwt=backend_jwt,
         )
 
     async def revoke_token(self, token) -> None:
@@ -257,8 +273,9 @@ class KanbanOAuthProvider(
 # --- login page -------------------------------------------------------------
 
 from starlette.requests import Request  # noqa: E402
-from starlette.responses import HTMLResponse, RedirectResponse  # noqa: E402
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse  # noqa: E402
 from starlette.routing import Route  # noqa: E402
+from starlette.types import ASGIApp, Receive, Scope, Send  # noqa: E402
 
 _PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -314,13 +331,106 @@ def make_login_routes(provider: KanbanOAuthProvider) -> list[Route]:
         password = str(form.get("password", ""))
         if not txn:
             return HTMLResponse("Missing sign-in request.", status_code=400)
-        if not await provider.verify_credentials(username, password):
+        backend_jwt = await provider.verify_credentials(username, password)
+        if not backend_jwt:
             return render(txn, error="Invalid username or password.")
         try:
-            redirect_url = provider.complete_login(txn, subject=username)
+            redirect_url = provider.complete_login(txn, subject=username, backend_jwt=backend_jwt)
         except ValueError as e:
             return render(txn, error=str(e))
         return RedirectResponse(redirect_url, status_code=302)
 
     return [Route("/oauth-login", login_get, methods=["GET"]),
             Route("/oauth-login", login_post, methods=["POST"])]
+
+
+# --- public-URL auto-detection + OAuth metadata -----------------------------
+
+# Paths whose (static) SDK metadata handlers we replace with request-derived ones.
+METADATA_PATHS = {
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+}
+
+
+def _public_base(get_header, override: str | None) -> str:
+    """Derive the public base URL (scheme://host, no path). An explicit override
+    wins; otherwise use the reverse proxy's forwarded headers (Caddy sets these),
+    falling back to the Host header."""
+    if override:
+        return override.rstrip("/")
+    proto = get_header("x-forwarded-proto")
+    host = get_header("x-forwarded-host") or get_header("host")
+    if host:
+        proto = (proto.split(",")[0].strip() if proto else "http")
+        host = host.split(",")[0].strip()
+        return f"{proto}://{host}"
+    return "http://localhost:9000"
+
+
+def make_metadata_routes(override: str | None = None) -> list[Route]:
+    """OAuth metadata documents, built per-request from the public base URL so
+    the deployment needs no configured public URL."""
+
+    async def as_metadata(request: Request) -> JSONResponse:
+        base = _public_base(request.headers.get, override)
+        return JSONResponse({
+            "issuer": base,
+            "authorization_endpoint": f"{base}/authorize",
+            "token_endpoint": f"{base}/token",
+            "registration_endpoint": f"{base}/register",
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["none", "client_secret_post"],
+            "scopes_supported": [],
+        })
+
+    async def pr_metadata(request: Request) -> JSONResponse:
+        base = _public_base(request.headers.get, override)
+        return JSONResponse({
+            "resource": f"{base}/mcp",
+            "authorization_servers": [base],
+            "bearer_methods_supported": ["header"],
+        })
+
+    return [
+        Route("/.well-known/oauth-authorization-server", as_metadata, methods=["GET"]),
+        Route("/.well-known/oauth-protected-resource", pr_metadata, methods=["GET"]),
+        Route("/.well-known/oauth-protected-resource/mcp", pr_metadata, methods=["GET"]),
+    ]
+
+
+class ResourceMetadataMiddleware:
+    """Rewrite the `WWW-Authenticate` header on 401s so its `resource_metadata`
+    points at the request-derived public URL (the SDK would use a static one)."""
+
+    def __init__(self, app: ASGIApp, override: str | None = None) -> None:
+        self.app = app
+        self.override = override
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers") or []}
+        base = _public_base(headers.get, self.override)
+        rm = f"{base}/.well-known/oauth-protected-resource/mcp"
+
+        async def send_wrap(message) -> None:
+            if message["type"] == "http.response.start" and message["status"] == 401:
+                hdrs = [
+                    (k, v) for k, v in message.get("headers", [])
+                    if k.lower() != b"www-authenticate"
+                ]
+                hdrs.append((
+                    b"www-authenticate",
+                    f'Bearer error="invalid_token", '
+                    f'error_description="Authentication required", '
+                    f'resource_metadata="{rm}"'.encode(),
+                ))
+                message = {**message, "headers": hdrs}
+            await send(message)
+
+        await self.app(scope, receive, send_wrap)
