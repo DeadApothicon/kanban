@@ -56,6 +56,32 @@ export const projectBuckets = derived(
   ([$buckets, $pid]) => $buckets.filter((b) => b.project_id === $pid)
 );
 
+// --- per-project role (Phase 2) --------------------------------------------
+// A project with no role (locally-created before first sync, or legacy data) is
+// treated as fully owned.
+
+/** Projects the user owns. */
+export const personalProjects = derived(projects, ($projects) =>
+  $projects.filter((p) => (p.role ?? 'owner') === 'owner')
+);
+
+/** Projects shared with the user (someone else owns them). */
+export const sharedProjects = derived(projects, ($projects) =>
+  $projects.filter((p) => p.role === 'read' || p.role === 'read-write')
+);
+
+/** The current user's role on the selected project. */
+export const currentRole = derived(
+  [projects, selectedProjectId],
+  ([$projects, $pid]) => $projects.find((p) => p.id === $pid)?.role ?? 'owner'
+);
+
+/** Can the user add/edit/move/delete cards in the selected project? */
+export const canWrite = derived(currentRole, ($r) => $r === 'owner' || $r === 'read-write');
+
+/** Can the user make structural changes (buckets, project rename/delete)? */
+export const canStructural = derived(currentRole, ($r) => $r === 'owner');
+
 // --- Admin mode (Chunk 9): per-device, defaults off ------------------------
 
 const ADMIN_KEY = 'kanban-admin';

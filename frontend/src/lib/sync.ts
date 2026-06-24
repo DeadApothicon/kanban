@@ -39,7 +39,15 @@ async function mergeRow<T extends { id: string; updated_at: string }>(
   const existing = await db[table].get(incoming.id);
   if (existing && existing.updated_at >= incoming.updated_at) {
     // Local is newer-or-equal. If it's not dirty, we already have this; if it
-    // is dirty, the next push will carry our newer copy. Either way, keep it.
+    // is dirty, the next push will carry our newer copy. Either way, keep it —
+    // except `role` is server-owned (a share/role change only bumps seq, not
+    // updated_at), so refresh it on the kept project row.
+    if (table === 'projects') {
+      const role = (incoming as { role?: string }).role;
+      if (role !== undefined && (existing as { role?: string }).role !== role) {
+        await db.projects.update(incoming.id, { role } as Partial<Project>);
+      }
+    }
     return;
   }
   // Server copy wins → store it clean (dirty unset).

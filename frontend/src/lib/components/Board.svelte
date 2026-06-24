@@ -1,6 +1,6 @@
 <script lang="ts">
   import { createBucket } from '../data';
-  import { adminMode, projectBuckets } from '../stores';
+  import { adminMode, projectBuckets, canStructural } from '../stores';
   import { markPending, sync } from '../sync';
   import type { Card } from '../types';
   import BucketColumn from './BucketColumn.svelte';
@@ -112,7 +112,7 @@
       </div>
     {/each}
 
-    {#if $adminMode}
+    {#if $adminMode && $canStructural}
       <div class="col add-col">
         <button class="add-bucket" onclick={addBucket}>+ Add bucket</button>
       </div>

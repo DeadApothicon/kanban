@@ -119,6 +119,147 @@ export async function changePassword(
   if (!res.ok) throw new Error(`Couldn't change password (${res.status})`);
 }
 
+// --- identity / users / invites / sharing (Phase 2) ------------------------
+
+export interface MeInfo {
+  id: string;
+  username: string;
+  role: string;
+}
+
+export interface AdminUser {
+  id: string;
+  username: string;
+  role: string;
+  disabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectMember {
+  user_id: string;
+  username: string;
+  role: string;
+  is_owner: boolean;
+}
+
+export interface BasicUser {
+  id: string;
+  username: string;
+}
+
+function authHeaders(): Record<string, string> {
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function jsonOrThrow<T>(res: Response, what: string): Promise<T> {
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new Error(data?.detail ?? `${what} (${res.status})`);
+  }
+  return (await res.json()) as T;
+}
+
+export async function getMe(): Promise<MeInfo> {
+  const res = await fetch(`${API_BASE}/auth/me`, { headers: authHeaders() });
+  return jsonOrThrow<MeInfo>(res, "Couldn't load identity");
+}
+
+/** Directory of users (id + username) for share pickers. */
+export async function listUsersBasic(): Promise<BasicUser[]> {
+  const res = await fetch(`${API_BASE}/users`, { headers: authHeaders() });
+  return (await jsonOrThrow<{ users: BasicUser[] }>(res, "Couldn't load users")).users;
+}
+
+// --- admin: user management -------------------------------------------------
+
+export async function adminListUsers(): Promise<AdminUser[]> {
+  const res = await fetch(`${API_BASE}/admin/users`, { headers: authHeaders() });
+  return (await jsonOrThrow<{ users: AdminUser[] }>(res, "Couldn't load users")).users;
+}
+
+export async function adminCreateInvite(
+  role: string
+): Promise<{ token: string; role: string; accept_path: string }> {
+  const res = await fetch(`${API_BASE}/admin/invites`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ role })
+  });
+  return jsonOrThrow(res, "Couldn't create invite");
+}
+
+export async function adminUpdateUser(
+  userId: string,
+  patch: { role?: string; disabled?: boolean }
+): Promise<AdminUser> {
+  const res = await fetch(`${API_BASE}/admin/users/${userId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify(patch)
+  });
+  return jsonOrThrow<AdminUser>(res, "Couldn't update user");
+}
+
+export async function adminResetPassword(userId: string, newPassword: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/admin/users/${userId}/reset-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ new_password: newPassword })
+  });
+  await jsonOrThrow(res, "Couldn't reset password");
+}
+
+export async function adminDeleteUser(userId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/admin/users/${userId}`, {
+    method: 'DELETE',
+    headers: authHeaders()
+  });
+  await jsonOrThrow(res, "Couldn't delete user");
+}
+
+// --- project sharing (owner) ------------------------------------------------
+
+export async function listShares(projectId: string): Promise<ProjectMember[]> {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/shares`, { headers: authHeaders() });
+  return (await jsonOrThrow<{ members: ProjectMember[] }>(res, "Couldn't load members")).members;
+}
+
+export async function addShare(
+  projectId: string,
+  userId: string,
+  role: string
+): Promise<ProjectMember> {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/shares`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ user_id: userId, role })
+  });
+  return jsonOrThrow<ProjectMember>(res, "Couldn't share project");
+}
+
+export async function updateShare(
+  projectId: string,
+  userId: string,
+  role: string
+): Promise<ProjectMember> {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/shares/${userId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ role })
+  });
+  return jsonOrThrow<ProjectMember>(res, "Couldn't update member");
+}
+
+export async function removeShare(projectId: string, userId: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/projects/${projectId}/shares/${userId}`, {
+    method: 'DELETE',
+    headers: authHeaders()
+  });
+  await jsonOrThrow(res, "Couldn't remove member");
+}
+
 // --- API keys (AI assistant access) ----------------------------------------
 
 export interface ApiKeyInfo {
@@ -127,11 +268,6 @@ export interface ApiKeyInfo {
   created_at: string;
   last_used_at: string | null;
   revoked: boolean;
-}
-
-function authHeaders(): Record<string, string> {
-  const token = getToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 export async function listApiKeys(): Promise<ApiKeyInfo[]> {

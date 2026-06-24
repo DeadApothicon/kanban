@@ -125,6 +125,19 @@ def auth_me(principal: Principal = Depends(require_jwt)) -> dict:
     return {"id": principal.user_id, "username": principal.username, "role": principal.role}
 
 
+@app.get("/users")
+def users_basic(_: Principal = Depends(require_jwt)) -> dict:
+    """Minimal directory (id + username) of enabled users, so a project owner can
+    pick someone to share with. No roles/status are exposed here."""
+    return {
+        "users": [
+            {"id": u["id"], "username": u["username"]}
+            for u in list_users()
+            if not u["disabled"]
+        ]
+    }
+
+
 @app.post("/auth/change-password")
 def auth_change_password(
     body: ChangePasswordRequest, principal: Principal = Depends(require_jwt)

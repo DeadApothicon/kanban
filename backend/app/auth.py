@@ -465,9 +465,10 @@ def set_project_member(project_id: str, user_id: str, role: str) -> dict:
                 "updated_at) VALUES (?, ?, ?, ?, ?)",
                 (project_id, user_id, role, ts, ts),
             )
-            # A new member's sync cursor is already past these rows' old seq, so
-            # re-stamp the whole project to make its existing data pull through.
-            _restamp_project_rows(conn, project_id)
+        # Re-stamp the project so members re-pull it: a new member's cursor is
+        # already past the old seq, and a role change must reach the member whose
+        # per-project `role` is computed server-side at pull time.
+        _restamp_project_rows(conn, project_id)
         return {
             "user_id": user_id,
             "username": user["username"],

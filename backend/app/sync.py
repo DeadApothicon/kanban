@@ -241,9 +241,16 @@ def apply_sync(req: SyncRequest, principal: Any = None) -> dict[str, Any]:
             pid for pid in (req.known_project_ids or []) if not _can_read(conn, user_id, pid)
         ]
 
+        # Tag each pulled project with the caller's role so the offline client
+        # can render personal/shared groups and gate permission-aware controls.
+        def _proj(r: sqlite3.Row) -> dict[str, Any]:
+            d = _serialize_project(r)
+            d["role"] = _write_level(conn, user_id, r["id"])
+            return d
+
         return {
             "seq": current_seq(conn),
-            "projects": [_serialize_project(r) for r in proj_rows],
+            "projects": [_proj(r) for r in proj_rows],
             "buckets": [_serialize_bucket(r) for r in bucket_rows],
             "cards": [_serialize_card(r) for r in card_rows],
             "removed_projects": removed,

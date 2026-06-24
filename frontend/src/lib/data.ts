@@ -34,7 +34,9 @@ export async function createProject(name: string): Promise<Project> {
     created_at: ts,
     updated_at: ts,
     deleted: false,
-    dirty: 1
+    dirty: 1,
+    // You own what you create; the server confirms this on the next sync.
+    role: 'owner'
   };
   await db.projects.put(project);
   return project;

@@ -18,6 +18,8 @@ import type { Card } from './types';
 interface DragParams {
   card: Card;
   bucketId: string;
+  /** When false, the card is not draggable (e.g. read-only project). */
+  enabled?: boolean;
 }
 
 class DragState {
@@ -211,8 +213,10 @@ export function draggable(node: HTMLElement, getParams: () => DragParams) {
 
   function onPointerDown(e: PointerEvent) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const params = getParams();
+    if (params.enabled === false) return; // read-only project: no dragging
     justDragged = false;
-    const { card, bucketId } = getParams();
+    const { card, bucketId } = params;
     const rect = node.getBoundingClientRect();
     startX = e.clientX;
     startY = e.clientY;

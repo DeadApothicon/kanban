@@ -2,6 +2,7 @@
   import type { Card } from '../types';
   import { PRIORITY_COLORS, formatDue, isOverdue } from '../util';
   import { draggable, wasDragging } from '../drag.svelte';
+  import { canWrite } from '../stores';
 
   interface Props {
     card: Card;
@@ -22,7 +23,8 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <button
   class="card"
-  use:draggable={() => ({ card, bucketId })}
+  class:readonly={!$canWrite}
+  use:draggable={() => ({ card, bucketId, enabled: $canWrite })}
   onclick={handleClick}
   style:border-left-color={PRIORITY_COLORS[card.priority]}
 >
@@ -60,6 +62,9 @@
   }
   .card:active {
     cursor: grabbing;
+  }
+  .card.readonly {
+    cursor: pointer;
   }
   .title {
     font-size: 0.92rem;

@@ -19,6 +19,16 @@ export const token = writable<string | null>(readToken());
 /** Reactive username for display in the account panel. */
 export const username = writable<string | null>(readUsername());
 
+export interface Me {
+  id: string;
+  username: string;
+  role: string; // installation role: 'admin' | 'user'
+}
+
+/** The signed-in user's identity + installation role (from GET /auth/me).
+ * Populated after auth so the UI can show admin-only controls. */
+export const me = writable<Me | null>(null);
+
 export function setSession(value: string, user: string): void {
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem(TOKEN_KEY, value);
@@ -35,6 +45,7 @@ export function clearToken(): void {
   }
   token.set(null);
   username.set(null);
+  me.set(null);
 }
 
 export function getToken(): string | null {

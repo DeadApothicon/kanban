@@ -1,18 +1,32 @@
 <script lang="ts">
-  import { createProject, deleteProject, moveProject, renameProject } from '../data';
-  import { adminMode, projects, selectedProjectId } from '../stores';
+  import { createProject, deleteProject, renameProject } from '../data';
+  import {
+    adminMode,
+    personalProjects,
+    projects,
+    selectedProjectId,
+    sharedProjects
+  } from '../stores';
+  import { me, username } from '../auth';
   import { markPending, sync } from '../sync';
+  import type { Project } from '../types';
 
   interface Props {
     /** Called when the user picks a project — lets the parent close the mobile drawer. */
     onnavigate?: () => void;
-    /** Called when the account placeholder is tapped. */
+    /** Called when the account row is tapped. */
     onaccount?: () => void;
+    /** Open the installation admin settings panel (admins only). */
+    onadmin?: () => void;
+    /** Open the sharing dialog for a project the user owns. */
+    onshare?: (projectId: string, name: string) => void;
   }
-  let { onnavigate, onaccount }: Props = $props();
+  let { onnavigate, onaccount, onadmin, onshare }: Props = $props();
 
   let renamingId = $state<string | null>(null);
   let nameDraft = $state('');
+
+  const isAdmin = $derived($me?.role === 'admin');
 
   async function add() {
     const name = prompt('New project name:');
@@ -47,10 +61,8 @@
     }
   }
 
-  async function move(id: string, dir: -1 | 1) {
-    await moveProject(id, dir);
-    await markPending();
-    void sync();
+  function roleLabel(p: Project): string {
+    return p.role === 'read' ? 'Read only' : p.role === 'read-write' ? 'Can edit' : '';
   }
 </script>
 
@@ -63,7 +75,7 @@
   </div>
 
   <nav>
-    {#each $projects as project, i (project.id)}
+    {#each $personalProjects as project (project.id)}
       <div class="item" class:active={project.id === $selectedProjectId}>
         {#if renamingId === project.id}
           <!-- svelte-ignore a11y_autofocus -->
@@ -74,13 +86,10 @@
             autofocus
           />
         {:else}
-          <button class="name" onclick={() => select(project.id)}>
-            {project.name}
-          </button>
+          <button class="name" onclick={() => select(project.id)}>{project.name}</button>
           {#if $adminMode}
             <div class="row-controls">
-              <button class="btn-icon" title="Up" disabled={i === 0} onclick={() => move(project.id, -1)}>▲</button>
-              <button class="btn-icon" title="Down" disabled={i === $projects.length - 1} onclick={() => move(project.id, 1)}>▼</button>
+              <button class="btn-icon" title="Share" onclick={() => onshare?.(project.id, project.name)}>👥</button>
               <button class="btn-icon" title="Rename" onclick={() => { nameDraft = project.name; renamingId = project.id; }}>✎</button>
               <button class="btn-icon danger" title="Delete" onclick={() => remove(project.id, project.name)}>🗑</button>
             </div>
@@ -89,27 +98,49 @@
       </div>
     {/each}
 
+    {#if $sharedProjects.length}
+      <div class="subhead">Shared with you</div>
+      {#each $sharedProjects as project (project.id)}
+        <div class="item" class:active={project.id === $selectedProjectId}>
+          <button class="name" onclick={() => select(project.id)}>
+            {project.name}
+            <span class="role-badge" class:ro={project.role === 'read'}>{roleLabel(project)}</span>
+          </button>
+        </div>
+      {/each}
+    {/if}
+
     {#if $projects.length === 0}
       <p class="empty muted">
-        {#if $adminMode}Use ＋ to create your first project.{:else}No projects. Enable Admin mode below to add one.{/if}
+        {#if $adminMode}Use ＋ to create your first project.{:else}No projects yet. Tap the lock below to start editing, then add one.{/if}
       </p>
     {/if}
   </nav>
 
   <footer class="foot">
-    <label class="foot-item admin" title="Reveal structural edit controls (per device)">
-      <span class="ico" aria-hidden="true">🛡️</span>
-      <span class="lbl">Admin mode</span>
-      <span class="switch">
-        <input type="checkbox" bind:checked={$adminMode} aria-label="Admin mode" />
-        <span class="track"></span>
-      </span>
-    </label>
+    <div class="nav-actions">
+      <button
+        class="navbtn lock"
+        class:on={$adminMode}
+        onclick={() => ($adminMode = !$adminMode)}
+        title="Toggle structural editing (per device)"
+        aria-pressed={$adminMode}
+      >
+        <span class="ico" aria-hidden="true">{$adminMode ? '🔓' : '🔒'}</span>
+        <span class="lbl">{$adminMode ? 'Editing' : 'Edit layout'}</span>
+      </button>
+      {#if isAdmin}
+        <button class="navbtn cog" onclick={() => onadmin?.()} title="Admin settings">
+          <span class="ico" aria-hidden="true">⚙️</span>
+          <span class="lbl">Admin</span>
+        </button>
+      {/if}
+    </div>
 
     <button class="foot-item account" onclick={() => onaccount?.()}>
       <span class="ico" aria-hidden="true">👤</span>
-      <span class="lbl">Account</span>
-      <span class="hint muted">Sign in</span>
+      <span class="lbl">{$username ?? 'Account'}</span>
+      <span class="hint muted">Account</span>
     </button>
   </footer>
 </aside>
@@ -147,6 +178,13 @@
     flex: 1 1 auto;
     min-height: 0;
   }
+  .subhead {
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-dim);
+    padding: 0.75rem 0.6rem 0.3rem;
+  }
   .item {
     display: flex;
     align-items: center;
@@ -164,6 +202,23 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .role-badge {
+    font-size: 0.62rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--text-dim);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.05rem 0.4rem;
+    flex: 0 0 auto;
+  }
+  .role-badge.ro {
+    color: var(--text-dim);
   }
   .row-controls {
     display: flex;
@@ -182,16 +237,42 @@
     padding: 0.75rem;
   }
 
-  /* --- footer: admin toggle + account placeholder --- */
   .foot {
     flex: 0 0 auto;
     border-top: 1px solid var(--border);
     padding: 0.4rem;
-    /* Lift the Account/Admin rows clear of the home indicator / rounded corner. */
     padding-bottom: calc(0.4rem + env(safe-area-inset-bottom));
     display: flex;
     flex-direction: column;
     gap: 0.1rem;
+  }
+  .nav-actions {
+    display: flex;
+    gap: 0.3rem;
+  }
+  .navbtn {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    padding: 0.55rem 0.5rem;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    cursor: pointer;
+    color: inherit;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .navbtn:hover {
+    background: var(--bg-elev-2);
+  }
+  .navbtn.lock.on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .navbtn .ico {
+    font-size: 1rem;
   }
   .foot-item {
     display: flex;
@@ -214,53 +295,11 @@
   }
   .foot-item .lbl {
     flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .foot-item .hint {
     font-size: 0.75rem;
-  }
-
-  /* iOS-style switch for admin mode */
-  .switch {
-    position: relative;
-    width: 38px;
-    height: 22px;
-    flex: 0 0 auto;
-  }
-  .switch input {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    margin: 0;
-    opacity: 0;
-    cursor: pointer;
-    z-index: 1;
-  }
-  .switch .track {
-    position: absolute;
-    inset: 0;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    transition: background 0.15s ease;
-  }
-  .switch .track::after {
-    content: '';
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--text-dim);
-    transition: transform 0.15s ease, background 0.15s ease;
-  }
-  .switch input:checked + .track {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-  .switch input:checked + .track::after {
-    transform: translateX(16px);
-    background: #fff;
   }
 </style>

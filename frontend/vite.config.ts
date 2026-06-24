@@ -42,7 +42,11 @@ export default defineConfig({
       '/auth': 'http://localhost:8000',
       '/sync': 'http://localhost:8000',
       '/health': 'http://localhost:8000',
-      '/api': 'http://localhost:8000'
+      '/api': 'http://localhost:8000',
+      // Phase 2 multi-user endpoints (admin user mgmt, user directory, sharing).
+      '/admin': 'http://localhost:8000',
+      '/users': 'http://localhost:8000',
+      '/projects': 'http://localhost:8000'
     }
   }
 });

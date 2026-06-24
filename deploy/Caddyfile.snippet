@@ -11,7 +11,9 @@ kanban.example.com {
 
 	# API -> FastAPI backend (BACKEND_PORT, default 8011).
 	# /api/* is the AI assistant API (read/write board access via API key).
-	@api path /auth/* /sync /health /api/*
+	# /admin/*, /users, /projects/* are the Phase 2 multi-user endpoints
+	# (admin user management, user directory, and project sharing).
+	@api path /auth/* /sync /health /api/* /admin/* /users /projects/*
 	handle @api {
 		reverse_proxy 127.0.0.1:8011
 	}
