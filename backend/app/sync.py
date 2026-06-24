@@ -173,9 +173,9 @@ def apply_sync(req: SyncRequest, principal: Any = None) -> dict[str, Any]:
     """Run push then pull in a single serialised transaction, scoped to the
     caller's accessible projects. `principal` is the authenticated caller;
     None / an API-key caller is unscoped (sees everything)."""
-    user_id: str | None = None
-    if principal is not None and not getattr(principal, "is_api_key", False):
-        user_id = principal.user_id
+    # The scoping key. None => unscoped (an unscoped legacy API key), which the
+    # helpers below treat as "see everything".
+    user_id: str | None = principal.user_id if principal is not None else None
 
     with write_transaction() as conn:
         # --- PUSH (server-side permission enforcement) ---

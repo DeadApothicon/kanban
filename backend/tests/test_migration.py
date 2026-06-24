@@ -176,6 +176,34 @@ def test_migration_backfills_admin_and_ownership():
     assert all(m["user_id"] == admin_id for m in state["members"])
 
 
+def test_migration_attaches_legacy_api_keys_to_admin():
+    """A pre-Phase-2 api_keys row (no user_id) is bound to the migrated admin."""
+    path = _fresh_db_path()
+    _seed_legacy_db(path)
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE api_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', "
+        "key_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_used_at TEXT, "
+        "revoked INTEGER NOT NULL DEFAULT 0)"
+    )
+    conn.execute(
+        "INSERT INTO api_keys (id, name, key_hash, created_at) "
+        "VALUES ('k1', 'old', 'hash1', '2024-01-01T00:00:00+00:00')"
+    )
+    conn.commit()
+    conn.close()
+
+    _with_db(path)
+    db.init_db()
+
+    check = sqlite3.connect(path)
+    check.row_factory = sqlite3.Row
+    key = check.execute("SELECT user_id FROM api_keys WHERE id = 'k1'").fetchone()
+    admin = check.execute("SELECT id FROM users WHERE role = 'admin'").fetchone()
+    check.close()
+    assert key["user_id"] == admin["id"]
+
+
 def test_migration_is_idempotent():
     path = _fresh_db_path()
     _seed_legacy_db(path)

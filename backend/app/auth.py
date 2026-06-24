@@ -295,35 +295,37 @@ def _hash_key(plaintext: str) -> str:
     return hashlib.sha256(plaintext.encode("utf-8")).hexdigest()
 
 
-def create_api_key(name: str) -> tuple[str, str]:
-    """Mint a new API key. Returns (id, plaintext). The plaintext is shown once
-    and never recoverable — only its hash is stored."""
+def create_api_key(name: str, user_id: str | None = None) -> tuple[str, str]:
+    """Mint a new API key owned by `user_id`. Returns (id, plaintext). The
+    plaintext is shown once and never recoverable — only its hash is stored.
+    A key with no user_id is unscoped (legacy / CLI use)."""
     key_id = str(uuid.uuid4())
     plaintext = API_KEY_PREFIX + secrets.token_urlsafe(32)
     with write_transaction() as conn:
         conn.execute(
-            "INSERT INTO api_keys (id, name, key_hash, created_at) VALUES (?, ?, ?, ?)",
-            (key_id, name.strip(), _hash_key(plaintext), _now_iso()),
+            "INSERT INTO api_keys (id, name, key_hash, user_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (key_id, name.strip(), _hash_key(plaintext), user_id, _now_iso()),
         )
     return key_id, plaintext
 
 
-def verify_api_key(plaintext: str) -> str | None:
-    """Return the key name if the plaintext matches a live key, else None.
-    Also stamps last_used_at for observability."""
+def verify_api_key(plaintext: str) -> tuple[str, str | None] | None:
+    """Return (name, user_id) if the plaintext matches a live key, else None.
+    `user_id` is None for an unscoped key. Stamps last_used_at for observability."""
     if not plaintext.startswith(API_KEY_PREFIX):
         return None
     key_hash = _hash_key(plaintext)
     with write_transaction() as conn:
         row = conn.execute(
-            "SELECT id, name, revoked FROM api_keys WHERE key_hash = ?", (key_hash,)
+            "SELECT id, name, user_id, revoked FROM api_keys WHERE key_hash = ?", (key_hash,)
         ).fetchone()
         if row is None or row["revoked"]:
             return None
         conn.execute(
             "UPDATE api_keys SET last_used_at = ? WHERE id = ?", (_now_iso(), row["id"])
         )
-        return row["name"] or "api-key"
+        return (row["name"] or "api-key", row["user_id"])
 
 
 def list_api_keys() -> list[dict]:
@@ -355,10 +357,10 @@ PROJECT_ROLES = {"read": 0, "read-write": 1, "owner": 2}
 def effective_role(principal: "Principal", project_id: str) -> str | None:
     """The caller's effective role on a project, or None if they have no access.
 
-    API-key callers currently get full ('owner') access — they are scoped to a
-    specific user in Chunk 7. The project's `owner_id` is authoritative for
-    ownership; the `project_members` table carries shares."""
-    if principal.is_api_key:
+    An API key scoped to a user resolves exactly like that user. A key with no
+    owning user (legacy / CLI) stays unscoped with full access. The project's
+    `owner_id` is authoritative for ownership; `project_members` carries shares."""
+    if principal.is_api_key and principal.user_id is None:
         return "owner"
     if principal.user_id is None:
         return None
@@ -383,8 +385,9 @@ def has_project_role(principal: "Principal", project_id: str, minimum: str) -> b
 
 
 def accessible_project_ids(principal: "Principal") -> set[str] | None:
-    """Ids of projects the caller can access, or None meaning 'all' (API key)."""
-    if principal.is_api_key:
+    """Ids of projects the caller can access, or None meaning 'all' (an unscoped
+    legacy API key)."""
+    if principal.is_api_key and principal.user_id is None:
         return None
     if principal.user_id is None:
         return set()
@@ -593,14 +596,26 @@ def require_auth(
         raise _missing()
     # API keys (used by the assistant API / MCP server) are routed by prefix.
     if creds.credentials.startswith(API_KEY_PREFIX):
-        name = verify_api_key(creds.credentials)
-        if name is None:
+        verified = verify_api_key(creds.credentials)
+        if verified is None:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or revoked API key",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        return Principal(user_id=None, username=name, role="api", is_api_key=True)
+        name, key_user_id = verified
+        role = "api"
+        if key_user_id is not None:
+            # A user-scoped key inherits that user's role and dies with them.
+            user = get_user_by_id(key_user_id)
+            if user is None or user["disabled"]:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="The user behind this API key is disabled or removed",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            role = user["role"]
+        return Principal(user_id=key_user_id, username=name, role=role, is_api_key=True)
     try:
         return _jwt_principal(creds.credentials)
     except jwt.PyJWTError:

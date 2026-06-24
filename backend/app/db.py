@@ -115,6 +115,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
     id           TEXT PRIMARY KEY,
     name         TEXT NOT NULL DEFAULT '',
     key_hash     TEXT NOT NULL UNIQUE,
+    user_id      TEXT,                         -- owning user; NULL = legacy/unscoped
     created_at   TEXT NOT NULL,
     last_used_at TEXT,
     revoked      INTEGER NOT NULL DEFAULT 0
@@ -196,6 +197,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "owner_id" not in project_cols:
         conn.execute("ALTER TABLE projects ADD COLUMN owner_id TEXT")
 
+    api_key_cols = {r["name"] for r in conn.execute("PRAGMA table_info(api_keys)")}
+    if "user_id" not in api_key_cols:
+        conn.execute("ALTER TABLE api_keys ADD COLUMN user_id TEXT")
+
     _backfill_multiuser(conn)
 
 
@@ -252,6 +257,12 @@ def _backfill_multiuser(conn: sqlite3.Connection) -> None:
             "VALUES (?, ?, 'owner', ?, ?)",
             (row["id"], row["owner_id"], ts, ts),
         )
+
+    # Pre-Phase-2 API keys belonged to the single account → attach them to the
+    # migrated admin so they stay scoped to that user (Chunk 7).
+    conn.execute(
+        "UPDATE api_keys SET user_id = ? WHERE user_id IS NULL", (admin_id,)
+    )
 
 
 def next_seq(conn: sqlite3.Connection) -> int:

@@ -83,8 +83,37 @@ def _resolve(conn: sqlite3.Connection, table: str, ref: str, *, scope_sql: str =
     return matches[0]
 
 
-def _resolve_project(conn: sqlite3.Connection, ref: str) -> sqlite3.Row:
-    return _resolve(conn, "projects", ref, label="project")
+def _resolve_project(
+    conn: sqlite3.Connection, ref: str, accessible: set[str] | None = None
+) -> sqlite3.Row:
+    """Resolve a project by id or unique name, restricted to the caller's
+    `accessible` projects (None = unscoped). Ambiguity is judged within scope, so
+    a name that collides with another user's project still resolves cleanly."""
+    def in_scope(pid: str) -> bool:
+        return accessible is None or pid in accessible
+
+    row = conn.execute(
+        "SELECT * FROM projects WHERE id = ? AND deleted = 0", (ref,)
+    ).fetchone()
+    if row is not None and in_scope(row["id"]):
+        return row
+    matches = [
+        m
+        for m in conn.execute(
+            "SELECT * FROM projects WHERE deleted = 0 AND lower(name) = lower(?)", (ref,)
+        ).fetchall()
+        if in_scope(m["id"])
+    ]
+    if not matches:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No project matching {ref!r}")
+    if len(matches) > 1:
+        ids = [m["id"] for m in matches]
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Ambiguous project {ref!r} matches {len(matches)} rows: {ids}. "
+            "Use the id instead.",
+        )
+    return matches[0]
 
 
 def _resolve_bucket(conn: sqlite3.Connection, project_id: str, ref: str) -> sqlite3.Row:
@@ -160,7 +189,7 @@ def get_project(
     """Project detail with its buckets and cards. ``?bucket=`` filters to one
     bucket — e.g. the tasks in 'queued' for building a brief."""
     with connection() as conn:
-        project = _resolve_project(conn, ref)
+        project = _resolve_project(conn, ref, accessible_project_ids(principal))
         pid = project["id"]
         _require_role(principal, pid, "read")
         bucket_rows = conn.execute(
@@ -246,8 +275,9 @@ def create_bucket(
     name = body.name.strip()
     if not name:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Bucket name is required")
+    accessible = accessible_project_ids(principal)
     with write_transaction() as conn:
-        project = _resolve_project(conn, body.project)
+        project = _resolve_project(conn, body.project, accessible)
         # Creating/altering buckets is a structural change — owner only.
         _require_role(principal, project["id"], "owner")
         ts = _now_iso()
@@ -274,8 +304,9 @@ def create_card(
     title = body.title.strip()
     if not title:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Card title is required")
+    accessible = accessible_project_ids(principal)
     with write_transaction() as conn:
-        project = _resolve_project(conn, body.project)
+        project = _resolve_project(conn, body.project, accessible)
         _require_role(principal, project["id"], "read-write")
         bucket = _resolve_bucket(conn, project["id"], body.bucket)
         ts = _now_iso()

@@ -321,8 +321,11 @@ def api_keys_list(_: str = Depends(require_jwt)) -> dict:
 
 
 @app.post("/auth/api-keys", status_code=status.HTTP_201_CREATED)
-def api_keys_create(body: ApiKeyCreateRequest, _: str = Depends(require_jwt)) -> dict:
-    key_id, plaintext = create_api_key(body.name)
+def api_keys_create(
+    body: ApiKeyCreateRequest, principal: Principal = Depends(require_jwt)
+) -> dict:
+    # The key is scoped to the signed-in user who minted it (Chunk 7).
+    key_id, plaintext = create_api_key(body.name, user_id=principal.user_id)
     # `key` is returned exactly once and never stored in plaintext.
     return {"id": key_id, "name": body.name.strip(), "key": plaintext}
 
