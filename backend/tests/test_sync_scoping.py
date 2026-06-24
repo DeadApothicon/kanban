@@ -143,6 +143,30 @@ def test_sharing_backfills_existing_rows_to_new_member():
 # --- revocation -------------------------------------------------------------
 
 
+def test_synced_project_carries_role_and_role_changes_propagate():
+    alice = _admin()
+    bob, bob_id = _invited(alice, "bob")
+    pid = _make_project(alice, "Alpha")
+
+    # Owner sees their project tagged 'owner'.
+    a = _sync(alice, since=0)
+    assert next(p for p in a["projects"] if p["id"] == pid)["role"] == "owner"
+
+    # Share read; bob pulls it tagged 'read'.
+    _share(alice, pid, bob_id, "read")
+    cursor = 0
+    pulled = _sync(bob, since=cursor)
+    assert next(p for p in pulled["projects"] if p["id"] == pid)["role"] == "read"
+    cursor = pulled["seq"]
+
+    # A role change re-stamps the project so it reaches bob with the new role.
+    client.patch(
+        f"/projects/{pid}/shares/{bob_id}", json={"role": "read-write"}, headers=_auth(alice)
+    )
+    after = _sync(bob, since=cursor)
+    assert next(p for p in after["projects"] if p["id"] == pid)["role"] == "read-write"
+
+
 def test_revocation_signals_client_to_drop_project():
     alice = _admin()
     bob, bob_id = _invited(alice, "bob")
