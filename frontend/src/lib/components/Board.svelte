@@ -4,6 +4,8 @@
   import { markPending, sync } from '../sync';
   import type { Card } from '../types';
   import BucketColumn from './BucketColumn.svelte';
+  import { drag } from '../drag.svelte';
+  import { PRIORITY_COLORS, formatDue } from '../util';
 
   interface Props {
     projectId: string;
@@ -60,9 +62,13 @@
   let touchStartY = 0;
   let touchStartScroll = 0;
   let tracking = false;
+  let startedOnCard = false;
 
   function onTouchStart(e: TouchEvent) {
-    if (e.touches.length !== 1) {
+    // A touch that begins on a card belongs to the card (tap or drag), not the
+    // swipe-to-open-menu gesture.
+    startedOnCard = !!(e.target instanceof Element && e.target.closest('[data-card-id]'));
+    if (e.touches.length !== 1 || startedOnCard) {
       tracking = false;
       return;
     }
@@ -94,6 +100,7 @@
 
   <div
     class="scroller"
+    data-board-scroller
     bind:this={scroller}
     onscroll={updateScrollState}
     ontouchstart={onTouchStart}
@@ -132,6 +139,24 @@
     </div>
   {/if}
 </div>
+
+{#if drag.active && drag.card}
+  <div
+    class="drag-ghost"
+    style:left="{drag.x}px"
+    style:top="{drag.y}px"
+    style:width="{drag.width}px"
+    style:border-left-color={PRIORITY_COLORS[drag.card.priority]}
+  >
+    <div class="g-title">{drag.card.title || 'Untitled'}</div>
+    {#if drag.card.due_date || drag.card.tags.length}
+      <div class="g-meta">
+        {#if drag.card.due_date}<span class="g-due">📅 {formatDue(drag.card.due_date)}</span>{/if}
+        {#each drag.card.tags as tag}<span class="g-chip">{tag}</span>{/each}
+      </div>
+    {/if}
+  </div>
+{/if}
 
 <style>
   .board {
@@ -205,6 +230,50 @@
 
   .dots {
     display: none;
+  }
+
+  /* Floating clone that follows the pointer while dragging a card. */
+  .drag-ghost {
+    position: fixed;
+    z-index: 100;
+    pointer-events: none;
+    box-sizing: border-box;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--text-dim);
+    border-radius: 8px;
+    padding: 0.6rem 0.7rem;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    transform: rotate(1.5deg);
+    opacity: 0.95;
+  }
+  .g-title {
+    font-size: 0.92rem;
+    line-height: 1.3;
+    word-break: break-word;
+  }
+  .g-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.5rem;
+    align-items: center;
+  }
+  .g-due {
+    font-size: 0.72rem;
+    color: var(--text-dim);
+  }
+  .g-chip {
+    font-size: 0.7rem;
+    background: var(--bg-elev-2);
+    color: var(--text);
+    padding: 0.1rem 0.45rem;
+    border-radius: 999px;
+  }
+  :global(body.dragging-card) {
+    cursor: grabbing;
+    user-select: none;
+    -webkit-user-select: none;
   }
 
   /* Mobile: one bucket per viewport with scroll-snap paging; show dots, hide edge arrows. */
