@@ -28,6 +28,13 @@ export interface SyncResult {
 export interface AuthResult {
   token: string;
   username: string;
+  role?: string;
+}
+
+export interface InviteInfo {
+  id: string;
+  role: string;
+  expires_at: string | null;
 }
 
 /** Whether first-run setup is still needed (no account yet). */
@@ -62,6 +69,54 @@ export async function login(username: string, password: string): Promise<AuthRes
   if (res.status === 401) throw new Error('Invalid username or password');
   if (!res.ok) throw new Error(`Login failed (${res.status})`);
   return (await res.json()) as AuthResult;
+}
+
+// --- invites + self-service password ---------------------------------------
+
+/** Validate an invite link before showing the accept form. */
+export async function getInviteInfo(token: string): Promise<InviteInfo> {
+  const res = await fetch(`${API_BASE}/auth/invite/${encodeURIComponent(token)}`);
+  if (res.status === 404) throw new Error('This invite link is invalid, used, or expired.');
+  if (!res.ok) throw new Error(`Couldn't load invite (${res.status})`);
+  return (await res.json()) as InviteInfo;
+}
+
+/** Accept an invite: create the account behind it and receive a session token. */
+export async function acceptInvite(
+  token: string,
+  username: string,
+  password: string
+): Promise<AuthResult> {
+  const res = await fetch(`${API_BASE}/auth/invite/${encodeURIComponent(token)}/accept`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password })
+  });
+  if (res.status === 404) throw new Error('This invite link is invalid, used, or expired.');
+  if (res.status === 422) {
+    const data = await res.json().catch(() => null);
+    throw new Error(data?.detail ?? 'Invalid username or password');
+  }
+  if (!res.ok) throw new Error(`Couldn't accept invite (${res.status})`);
+  return (await res.json()) as AuthResult;
+}
+
+/** Self-service password change for the signed-in user. */
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const res = await fetch(`${API_BASE}/auth/change-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+    body: JSON.stringify({ current_password: currentPassword, new_password: newPassword })
+  });
+  if (res.status === 403) throw new Error('Current password is incorrect.');
+  if (res.status === 422) {
+    const data = await res.json().catch(() => null);
+    throw new Error(data?.detail ?? 'Password must be at least 8 characters.');
+  }
+  if (!res.ok) throw new Error(`Couldn't change password (${res.status})`);
 }
 
 // --- API keys (AI assistant access) ----------------------------------------

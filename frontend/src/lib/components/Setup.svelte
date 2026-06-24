@@ -33,7 +33,10 @@
 <div class="wrap">
   <form class="card" onsubmit={submit}>
     <h1>Welcome 👋</h1>
-    <p class="muted">Create your account to get started. This is a one-time setup.</p>
+    <p class="muted">
+      Create the <strong>admin account</strong> to get started. This is a one-time
+      setup — the admin can later invite other people to the board.
+    </p>
 
     <label>
       <span>Username</span>
