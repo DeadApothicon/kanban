@@ -159,3 +159,41 @@ class LoginRequest(BaseModel):
 class LoginResponse(BaseModel):
     token: str
     username: str
+    role: str = "user"
+
+
+# --- Phase 2 auth: invites, password, admin user management -----------------
+
+
+class InviteCreateRequest(BaseModel):
+    role: str = "user"  # 'admin' | 'user'
+    expires_in_days: Optional[int] = None
+
+
+class InviteInfo(BaseModel):
+    """Public view of a pending invite (no token echoed back)."""
+
+    id: str
+    role: str
+    expires_at: Optional[str] = None
+
+
+class AcceptInviteRequest(BaseModel):
+    username: str
+    password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class AdminUserUpdate(BaseModel):
+    """Admin edit of another user. Only provided fields change."""
+
+    role: Optional[str] = None
+    disabled: Optional[bool] = None
+
+
+class ResetPasswordRequest(BaseModel):
+    new_password: str
