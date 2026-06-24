@@ -92,6 +92,9 @@ class SyncRequest(BaseModel):
     projects: List[Project] = Field(default_factory=list)
     buckets: List[Bucket] = Field(default_factory=list)
     cards: List[Card] = Field(default_factory=list)
+    # Project ids the client currently has cached, so the server can report
+    # which are no longer accessible (revoked/unshared) for local cleanup.
+    known_project_ids: List[str] = Field(default_factory=list)
 
 
 class SyncResponse(BaseModel):
@@ -99,6 +102,8 @@ class SyncResponse(BaseModel):
     projects: List[dict[str, Any]]
     buckets: List[dict[str, Any]]
     cards: List[dict[str, Any]]
+    # Projects the client should drop from its local cache (access lost).
+    removed_projects: List[str] = Field(default_factory=list)
 
 
 # --- assistant API (AI read/write) -----------------------------------------

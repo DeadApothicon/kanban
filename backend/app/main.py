@@ -307,8 +307,8 @@ def remove_share(
 
 
 @app.post("/sync", response_model=SyncResponse)
-def sync(req: SyncRequest, _: Principal = Depends(require_auth)) -> SyncResponse:
-    result = apply_sync(req)
+def sync(req: SyncRequest, principal: Principal = Depends(require_auth)) -> SyncResponse:
+    result = apply_sync(req, principal)
     return SyncResponse(**result)
 
 

@@ -105,41 +105,146 @@ def _serialize_card(r: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def apply_sync(req: SyncRequest) -> dict[str, Any]:
-    """Run push then pull in a single serialised transaction."""
-    with write_transaction() as conn:
-        # --- PUSH ---
-        for p in req.projects:
-            _upsert(conn, "projects", _PROJECT_COLS, _project_to_row(p))
-        for b in req.buckets:
-            _upsert(conn, "buckets", _BUCKET_COLS, _bucket_to_row(b))
-        for c in req.cards:
-            _upsert(conn, "cards", _CARD_COLS, _card_to_row(c))
+# --- per-project authorization (Phase 2 scoping) ---------------------------
+#
+# Roles ordered by power. Duplicated from auth.PROJECT_ROLES to avoid a circular
+# import (auth re-stamps project rows on share and would otherwise import sync).
+_ROLE_RANK = {"read": 0, "read-write": 1, "owner": 2}
 
-        # --- PULL --- everything strictly newer than the client's cursor.
+
+def _write_level(conn: sqlite3.Connection, user_id: str | None, project_id: str) -> str | None:
+    """The caller's write capability on a project, leniently:
+
+    A project with no owner (`owner_id IS NULL`) — legacy data, or anything the
+    assistant API created before Chunk 7 scopes keys to a user — is treated as
+    world-writable so it keeps syncing to the single user's PWA. Orphan
+    references (no such project row) are likewise open."""
+    if user_id is None:  # API-key caller — unscoped until Chunk 7
+        return "owner"
+    proj = conn.execute("SELECT owner_id FROM projects WHERE id = ?", (project_id,)).fetchone()
+    if proj is None or proj["owner_id"] is None:
+        return "owner"
+    if proj["owner_id"] == user_id:
+        return "owner"
+    m = conn.execute(
+        "SELECT role FROM project_members WHERE project_id = ? AND user_id = ?",
+        (project_id, user_id),
+    ).fetchone()
+    return m["role"] if m else None
+
+
+def _allows(level: str | None, minimum: str) -> bool:
+    return level is not None and _ROLE_RANK[level] >= _ROLE_RANK[minimum]
+
+
+def _can_read(conn: sqlite3.Connection, user_id: str | None, project_id: str) -> bool:
+    if user_id is None:
+        return True
+    proj = conn.execute("SELECT owner_id FROM projects WHERE id = ?", (project_id,)).fetchone()
+    if proj is None or proj["owner_id"] is None:
+        return True
+    if proj["owner_id"] == user_id:
+        return True
+    return conn.execute(
+        "SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?",
+        (project_id, user_id),
+    ).fetchone() is not None
+
+
+# Pull predicate: a project is visible if it's unowned (legacy/AI) or owned by /
+# shared with the caller. Child rows are visible if their project is visible, or
+# if the project row doesn't exist at all (orphan test/legacy data).
+_PROJECT_VISIBLE = (
+    "(owner_id IS NULL OR owner_id = ? "
+    "OR id IN (SELECT project_id FROM project_members WHERE user_id = ?))"
+)
+
+
+def _child_visible(table: str) -> str:
+    return (
+        f"(NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = {table}.project_id) "
+        f"OR EXISTS (SELECT 1 FROM projects p WHERE p.id = {table}.project_id AND ("
+        f"p.owner_id IS NULL OR p.owner_id = ? "
+        f"OR p.id IN (SELECT project_id FROM project_members WHERE user_id = ?))))"
+    )
+
+
+def apply_sync(req: SyncRequest, principal: Any = None) -> dict[str, Any]:
+    """Run push then pull in a single serialised transaction, scoped to the
+    caller's accessible projects. `principal` is the authenticated caller;
+    None / an API-key caller is unscoped (sees everything)."""
+    user_id: str | None = None
+    if principal is not None and not getattr(principal, "is_api_key", False):
+        user_id = principal.user_id
+
+    with write_transaction() as conn:
+        # --- PUSH (server-side permission enforcement) ---
+        for p in req.projects:
+            existing = conn.execute(
+                "SELECT owner_id FROM projects WHERE id = ?", (p.id,)
+            ).fetchone()
+            if existing is None:
+                # New project: the pusher becomes its owner (unowned for API keys).
+                _upsert(conn, "projects", _PROJECT_COLS, _project_to_row(p))
+                if user_id is not None:
+                    conn.execute(
+                        "UPDATE projects SET owner_id = ? WHERE id = ?", (user_id, p.id)
+                    )
+                    conn.execute(
+                        "INSERT OR IGNORE INTO project_members (project_id, user_id, "
+                        "role, created_at, updated_at) VALUES (?, ?, 'owner', ?, ?)",
+                        (p.id, user_id, p.updated_at, p.updated_at),
+                    )
+            elif _allows(_write_level(conn, user_id, p.id), "owner"):
+                _upsert(conn, "projects", _PROJECT_COLS, _project_to_row(p))
+            # else: not the owner — drop the unauthorized project write.
+
+        for b in req.buckets:
+            # Bucket create/rename/reorder/delete are structural → owner only.
+            if _allows(_write_level(conn, user_id, b.project_id), "owner"):
+                _upsert(conn, "buckets", _BUCKET_COLS, _bucket_to_row(b))
+
+        for c in req.cards:
+            if _allows(_write_level(conn, user_id, c.project_id), "read-write"):
+                _upsert(conn, "cards", _CARD_COLS, _card_to_row(c))
+
+        # --- PULL --- everything strictly newer than the cursor, scoped.
         since = req.last_seen_seq
-        projects = [
-            _serialize_project(r)
-            for r in conn.execute(
+        if user_id is None:
+            proj_rows = conn.execute(
                 "SELECT * FROM projects WHERE seq > ? ORDER BY seq", (since,)
-            )
-        ]
-        buckets = [
-            _serialize_bucket(r)
-            for r in conn.execute(
+            ).fetchall()
+            bucket_rows = conn.execute(
                 "SELECT * FROM buckets WHERE seq > ? ORDER BY seq", (since,)
-            )
-        ]
-        cards = [
-            _serialize_card(r)
-            for r in conn.execute(
+            ).fetchall()
+            card_rows = conn.execute(
                 "SELECT * FROM cards WHERE seq > ? ORDER BY seq", (since,)
-            )
+            ).fetchall()
+        else:
+            proj_rows = conn.execute(
+                f"SELECT * FROM projects WHERE seq > ? AND {_PROJECT_VISIBLE} ORDER BY seq",
+                (since, user_id, user_id),
+            ).fetchall()
+            bucket_rows = conn.execute(
+                f"SELECT * FROM buckets WHERE seq > ? AND {_child_visible('buckets')} "
+                "ORDER BY seq",
+                (since, user_id, user_id),
+            ).fetchall()
+            card_rows = conn.execute(
+                f"SELECT * FROM cards WHERE seq > ? AND {_child_visible('cards')} ORDER BY seq",
+                (since, user_id, user_id),
+            ).fetchall()
+
+        # --- REVOCATION --- tell the client which of its known projects it can
+        # no longer see, so it can drop the locally cached rows.
+        removed = [
+            pid for pid in (req.known_project_ids or []) if not _can_read(conn, user_id, pid)
         ]
 
         return {
             "seq": current_seq(conn),
-            "projects": projects,
-            "buckets": buckets,
-            "cards": cards,
+            "projects": [_serialize_project(r) for r in proj_rows],
+            "buckets": [_serialize_bucket(r) for r in bucket_rows],
+            "cards": [_serialize_card(r) for r in card_rows],
+            "removed_projects": removed,
         }

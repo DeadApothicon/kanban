@@ -21,7 +21,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import settings
-from .db import connection, write_transaction
+from .db import connection, next_seq, write_transaction
 
 _ph = PasswordHasher()
 _bearer = HTTPBearer(auto_error=False)
@@ -462,12 +462,26 @@ def set_project_member(project_id: str, user_id: str, role: str) -> dict:
                 "updated_at) VALUES (?, ?, ?, ?, ?)",
                 (project_id, user_id, role, ts, ts),
             )
+            # A new member's sync cursor is already past these rows' old seq, so
+            # re-stamp the whole project to make its existing data pull through.
+            _restamp_project_rows(conn, project_id)
         return {
             "user_id": user_id,
             "username": user["username"],
             "role": role,
             "is_owner": False,
         }
+
+
+def _restamp_project_rows(conn: sqlite3.Connection, project_id: str) -> None:
+    """Assign fresh seq values to a project and all its buckets/cards so members
+    with an older cursor re-pull them. Runs inside the caller's write txn."""
+    for table, col in (("projects", "id"), ("buckets", "project_id"), ("cards", "project_id")):
+        ids = [r["id"] for r in conn.execute(
+            f"SELECT id FROM {table} WHERE {col} = ?", (project_id,)
+        ).fetchall()]
+        for row_id in ids:
+            conn.execute(f"UPDATE {table} SET seq = ? WHERE id = ?", (next_seq(conn), row_id))
 
 
 def remove_project_member(project_id: str, user_id: str) -> bool:

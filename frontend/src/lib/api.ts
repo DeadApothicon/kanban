@@ -12,6 +12,8 @@ export interface SyncPayload {
   projects: unknown[];
   buckets: unknown[];
   cards: unknown[];
+  /** Project ids cached locally, so the server can flag any now-inaccessible. */
+  known_project_ids: string[];
 }
 
 export interface SyncResult {
@@ -19,6 +21,8 @@ export interface SyncResult {
   projects: any[];
   buckets: any[];
   cards: any[];
+  /** Projects to drop from the local cache (access revoked/unshared). */
+  removed_projects?: string[];
 }
 
 export interface AuthResult {
