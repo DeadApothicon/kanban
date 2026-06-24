@@ -153,7 +153,7 @@
         >
           <option value="">All tags</option>
           {#each projectTags as tag}
-            <option value={tag}>#{tag}</option>
+            <option value={tag}>{tag}</option>
           {/each}
         </select>
       {/if}

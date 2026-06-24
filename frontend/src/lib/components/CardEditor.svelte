@@ -97,6 +97,11 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') onclose();
   }
+
+  // Focus the Title field as soon as the editor opens.
+  function autofocus(node: HTMLInputElement) {
+    node.focus();
+  }
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -122,7 +127,7 @@
     <div class="sheet-body" bind:this={bodyEl}>
       <label>
         <span>Title</span>
-        <input bind:value={title} placeholder="Card title" />
+        <input use:autofocus bind:value={title} placeholder="Card title" />
       </label>
 
       <label>
@@ -269,10 +274,24 @@
   label > span {
     color: var(--text-dim);
   }
+  /* Make every field control fill its label and share the same box model,
+     so the date picker matches its siblings instead of overflowing. */
+  .sheet-body input,
+  .sheet-body select,
+  .sheet-body textarea {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
   .row {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 0.75rem;
+  }
+  /* Grid items default to min-width:auto, which lets the date input push the
+     grid wider than the sheet; allow the cells to shrink. */
+  .row label {
+    min-width: 0;
   }
 
   .sheet-foot {
