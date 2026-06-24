@@ -1,9 +1,10 @@
 <script lang="ts">
   import { deleteBucket, moveBucket, renameBucket, reorderCard } from '../data';
-  import { adminMode, cards as allCards, activeTagFilter } from '../stores';
+  import { adminMode, cards as allCards, activeTagFilter, canWrite, canStructural } from '../stores';
   import { markPending, sync } from '../sync';
   import type { Bucket, Card } from '../types';
   import CardItem from './CardItem.svelte';
+  import { drag } from '../drag.svelte';
 
   interface Props {
     bucket: Bucket;
@@ -12,6 +13,8 @@
     onopenCard: (card: Card | null, bucketId: string) => void;
   }
   let { bucket, index, count, onopenCard }: Props = $props();
+
+  const isOver = $derived(drag.active && drag.overBucket === bucket.id);
 
   let renaming = $state(false);
   let nameDraft = $state(bucket.name);
@@ -53,7 +56,7 @@
   }
 </script>
 
-<section class="bucket">
+<section class="bucket" class:drop-target={isOver} data-bucket-id={bucket.id}>
   <header class="bucket-head">
     {#if renaming}
       <!-- svelte-ignore a11y_autofocus -->
@@ -68,7 +71,7 @@
       <span class="badge">{cards.length}</span>
     {/if}
 
-    {#if $adminMode && !renaming}
+    {#if $adminMode && $canStructural && !renaming}
       <div class="admin-controls">
         <button class="btn-icon" title="Move left" disabled={index === 0} onclick={() => move(-1)}>◀</button>
         <button class="btn-icon" title="Move right" disabled={index === count - 1} onclick={() => move(1)}>▶</button>
@@ -78,23 +81,34 @@
     {/if}
   </header>
 
-  <div class="cards">
+  <div class="cards" data-bucket-cards={bucket.id}>
     {#each cards as card, i (card.id)}
-      <div class="card-row">
-        <CardItem {card} onopen={(c) => onopenCard(c, bucket.id)} />
-        <div class="reorder">
-          <button class="btn-icon" title="Up" disabled={i === 0} onclick={() => shiftCard(card, -1)}>▲</button>
-          <button class="btn-icon" title="Down" disabled={i === cards.length - 1} onclick={() => shiftCard(card, 1)}>▼</button>
-        </div>
+      {#if isOver && drag.overCardId === card.id}
+        <div class="drop-line"></div>
+      {/if}
+      <div class="card-row" class:dragging={drag.active && drag.cardId === card.id} data-card-id={card.id}>
+        <CardItem {card} bucketId={bucket.id} onopen={(c) => onopenCard(c, bucket.id)} />
+        {#if $canWrite}
+          <div class="reorder">
+            <button class="btn-icon" title="Up" disabled={i === 0} onclick={() => shiftCard(card, -1)}>▲</button>
+            <button class="btn-icon" title="Down" disabled={i === cards.length - 1} onclick={() => shiftCard(card, 1)}>▼</button>
+          </div>
+        {/if}
       </div>
     {/each}
+
+    {#if isOver && drag.overCardId === null}
+      <div class="drop-line"></div>
+    {/if}
 
     {#if cards.length === 0}
       <p class="empty muted">No cards yet</p>
     {/if}
   </div>
 
-  <button class="add-card" onclick={() => onopenCard(null, bucket.id)}>+ Add card</button>
+  {#if $canWrite}
+    <button class="add-card" onclick={() => onopenCard(null, bucket.id)}>+ Add card</button>
+  {/if}
 </section>
 
 <style>
@@ -150,6 +164,21 @@
     display: flex;
     align-items: stretch;
     gap: 0.3rem;
+  }
+  /* The card currently being dragged stays in place but fades out. */
+  .card-row.dragging {
+    opacity: 0.4;
+  }
+  /* Insertion indicator shown at the drop position. */
+  .drop-line {
+    height: 2px;
+    margin: -0.1rem 0;
+    border-radius: 2px;
+    background: var(--accent);
+    box-shadow: 0 0 0 1px var(--accent);
+  }
+  .bucket.drop-target {
+    border-color: var(--accent);
   }
   .card-row :global(.card) {
     flex: 1;

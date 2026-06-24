@@ -4,6 +4,7 @@
     listApiKeys,
     createApiKey,
     revokeApiKey,
+    changePassword,
     type ApiKeyInfo
   } from '../api';
 
@@ -78,6 +79,34 @@
     }
   }
 
+  // --- Change password -------------------------------------------------------
+  let showPw = $state(false);
+  let curPw = $state('');
+  let newPw = $state('');
+  let confirmPw = $state('');
+  let pwBusy = $state(false);
+  let pwError = $state<string | null>(null);
+  let pwDone = $state(false);
+
+  const pwValid = $derived(curPw.length > 0 && newPw.length >= 8 && newPw === confirmPw);
+
+  async function submitPassword() {
+    if (!pwValid) return;
+    pwBusy = true;
+    pwError = null;
+    pwDone = false;
+    try {
+      await changePassword(curPw, newPw);
+      pwDone = true;
+      curPw = newPw = confirmPw = '';
+      setTimeout(() => (pwDone = false), 2500);
+    } catch (e) {
+      pwError = e instanceof Error ? e.message : 'Failed to change password';
+    } finally {
+      pwBusy = false;
+    }
+  }
+
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') onclose();
   }
@@ -103,6 +132,38 @@
     <div class="body">
       <div class="avatar" aria-hidden="true">👤</div>
       <p class="who">{$username ?? 'Signed in'}</p>
+
+      <div class="section">
+        <button class="btn-disclose" onclick={() => (showPw = !showPw)}>
+          {showPw ? '▾' : '▸'} Change password
+        </button>
+        {#if showPw}
+          <div class="pw">
+            <label>
+              <span>Current password</span>
+              <input type="password" bind:value={curPw} autocomplete="current-password" />
+            </label>
+            <label>
+              <span>New password</span>
+              <input
+                type="password"
+                bind:value={newPw}
+                placeholder="At least 8 characters"
+                autocomplete="new-password"
+              />
+            </label>
+            <label>
+              <span>Confirm new password</span>
+              <input type="password" bind:value={confirmPw} autocomplete="new-password" />
+            </label>
+            {#if pwError}<p class="err">{pwError}</p>{/if}
+            {#if pwDone}<p class="ok" role="status">Password updated ✓</p>{/if}
+            <button class="btn btn-primary" onclick={submitPassword} disabled={pwBusy || !pwValid}>
+              {pwBusy ? 'Saving…' : 'Update password'}
+            </button>
+          </div>
+        {/if}
+      </div>
 
       <div class="ai-access">
         <h3>AI access</h3>
@@ -271,6 +332,40 @@
     max-width: 32ch;
     font-size: 0.85rem;
     line-height: 1.4;
+  }
+  .section {
+    margin-top: 1.25rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+    text-align: left;
+  }
+  .pw {
+    margin-top: 0.6rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+  }
+  .pw label {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    font-size: 0.85rem;
+  }
+  .pw label > span {
+    color: var(--text-dim);
+  }
+  .pw input {
+    padding: 0.45rem 0.6rem;
+    background: var(--bg-elev-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: inherit;
+    font-size: 0.85rem;
+  }
+  .ok {
+    color: var(--accent, #4ade80);
+    font-size: 0.8rem;
+    margin: 0;
   }
   .ai-access {
     margin-top: 1.25rem;

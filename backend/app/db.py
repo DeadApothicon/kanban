@@ -9,13 +9,19 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Iterator
 
 from .config import settings
 
 # A single write lock keeps `seq` allocation and writes atomic across requests.
 _write_lock = threading.Lock()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _ensure_parent_dir(path: str) -> None:
@@ -68,12 +74,48 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- Multi-user accounts (Phase 2). The legacy single-user `account` row is
+-- migrated into here as an 'admin' user; login still reads `account` until the
+-- Chunk 4 auth rework switches over (Chunk 3 is schema-only, no behavior change).
+CREATE TABLE IF NOT EXISTS users (
+    id            TEXT PRIMARY KEY,
+    username      TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL DEFAULT 'user',   -- 'admin' | 'user'
+    disabled      INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
+);
+
+-- One-time, link-based invitations (no email). Only the token's hash is stored.
+CREATE TABLE IF NOT EXISTS invites (
+    id          TEXT PRIMARY KEY,
+    token_hash  TEXT NOT NULL UNIQUE,
+    role        TEXT NOT NULL DEFAULT 'user',
+    created_by  TEXT,           -- user id of the admin who issued it
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT,
+    accepted_at TEXT,
+    accepted_by TEXT            -- user id created when the invite was accepted
+);
+
+-- Project membership + per-project role. The owner row gives full control.
+CREATE TABLE IF NOT EXISTS project_members (
+    project_id TEXT NOT NULL,
+    user_id    TEXT NOT NULL,
+    role       TEXT NOT NULL DEFAULT 'read',    -- 'owner' | 'read-write' | 'read'
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, user_id)
+);
+
 -- API keys for machine/AI access to the assistant API. The plaintext key is
 -- shown once at creation; only its SHA-256 hash is stored here.
 CREATE TABLE IF NOT EXISTS api_keys (
     id           TEXT PRIMARY KEY,
     name         TEXT NOT NULL DEFAULT '',
     key_hash     TEXT NOT NULL UNIQUE,
+    user_id      TEXT,                         -- owning user; NULL = legacy/unscoped
     created_at   TEXT NOT NULL,
     last_used_at TEXT,
     revoked      INTEGER NOT NULL DEFAULT 0
@@ -123,6 +165,10 @@ CREATE INDEX IF NOT EXISTS idx_buckets_project ON buckets(project_id);
 CREATE INDEX IF NOT EXISTS idx_cards_seq    ON cards(seq);
 CREATE INDEX IF NOT EXISTS idx_cards_bucket ON cards(bucket_id);
 CREATE INDEX IF NOT EXISTS idx_cards_project ON cards(project_id);
+
+CREATE INDEX IF NOT EXISTS idx_project_members_user    ON project_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_project_members_project ON project_members(project_id);
+CREATE INDEX IF NOT EXISTS idx_invites_token ON invites(token_hash);
 """
 
 
@@ -144,6 +190,79 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE cards ADD COLUMN origin TEXT NOT NULL DEFAULT 'user'"
         )
+
+    # Phase 2: each project gains an owner. New tables are created by SCHEMA
+    # (CREATE TABLE IF NOT EXISTS); only the column needs a guarded ALTER.
+    project_cols = {r["name"] for r in conn.execute("PRAGMA table_info(projects)")}
+    if "owner_id" not in project_cols:
+        conn.execute("ALTER TABLE projects ADD COLUMN owner_id TEXT")
+
+    api_key_cols = {r["name"] for r in conn.execute("PRAGMA table_info(api_keys)")}
+    if "user_id" not in api_key_cols:
+        conn.execute("ALTER TABLE api_keys ADD COLUMN user_id TEXT")
+
+    _backfill_multiuser(conn)
+
+
+def _backfill_multiuser(conn: sqlite3.Connection) -> None:
+    """Migrate the legacy single-user install into the multi-user model.
+
+    Idempotent and safe to run repeatedly:
+      * the legacy `account` becomes an 'admin' row in `users` (matched by
+        username, so a second run reuses it instead of duplicating);
+      * every project without an owner is assigned to that admin;
+      * every owned project gets an 'owner' membership row if missing.
+
+    On a fresh install (no `account` yet) there is nothing to backfill — the
+    Chunk 4 setup flow will create the admin user directly.
+    """
+    account = conn.execute("SELECT * FROM account WHERE id = 1").fetchone()
+    if account is None:
+        return
+
+    admin = conn.execute(
+        "SELECT id FROM users WHERE username = ?", (account["username"],)
+    ).fetchone()
+    if admin is not None:
+        admin_id = admin["id"]
+    else:
+        admin_id = str(uuid.uuid4())
+        conn.execute(
+            "INSERT INTO users (id, username, password_hash, role, disabled, "
+            "created_at, updated_at) VALUES (?, ?, ?, 'admin', 0, ?, ?)",
+            (
+                admin_id,
+                account["username"],
+                account["password_hash"],
+                account["created_at"],
+                account["updated_at"],
+            ),
+        )
+
+    # Assign any unowned projects to the admin.
+    conn.execute(
+        "UPDATE projects SET owner_id = ? WHERE owner_id IS NULL OR owner_id = ''",
+        (admin_id,),
+    )
+
+    # Ensure each owned project has a matching 'owner' membership row.
+    ts = _now_iso()
+    rows = conn.execute(
+        "SELECT id, owner_id FROM projects WHERE owner_id IS NOT NULL AND owner_id != ''"
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            "INSERT OR IGNORE INTO project_members "
+            "(project_id, user_id, role, created_at, updated_at) "
+            "VALUES (?, ?, 'owner', ?, ?)",
+            (row["id"], row["owner_id"], ts, ts),
+        )
+
+    # Pre-Phase-2 API keys belonged to the single account → attach them to the
+    # migrated admin so they stay scoped to that user (Chunk 7).
+    conn.execute(
+        "UPDATE api_keys SET user_id = ? WHERE user_id IS NULL", (admin_id,)
+    )
 
 
 def next_seq(conn: sqlite3.Connection) -> int:

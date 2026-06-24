@@ -23,6 +23,19 @@ export class KanbanDB extends Dexie {
 
 export const db = new KanbanDB();
 
+/**
+ * Hard-remove a project and all of its buckets/cards from the local cache.
+ * Used when the server reports access was revoked — these are NOT soft-deletes
+ * to sync back, just rows we may no longer hold.
+ */
+export async function purgeProject(projectId: string): Promise<void> {
+  await db.transaction('rw', db.projects, db.buckets, db.cards, async () => {
+    await db.cards.where('project_id').equals(projectId).delete();
+    await db.buckets.where('project_id').equals(projectId).delete();
+    await db.projects.delete(projectId);
+  });
+}
+
 /** Small key/value store for the sync cursor and auth token. */
 const META_KEY = 'kanban-meta';
 

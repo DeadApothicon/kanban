@@ -51,12 +51,50 @@ class Card(BaseModel):
     deleted: bool = False
 
 
+# --- multi-user entities (Phase 2) -----------------------------------------
+
+
+class User(BaseModel):
+    """A user account. `password_hash` is intentionally never exposed here."""
+
+    model_config = _TOLERANT
+    id: str
+    username: str
+    role: str = "user"  # 'admin' | 'user'
+    disabled: bool = False
+    created_at: str
+    updated_at: str
+
+
+class Invite(BaseModel):
+    model_config = _TOLERANT
+    id: str
+    role: str = "user"
+    created_by: Optional[str] = None
+    created_at: str
+    expires_at: Optional[str] = None
+    accepted_at: Optional[str] = None
+    accepted_by: Optional[str] = None
+
+
+class ProjectMember(BaseModel):
+    model_config = _TOLERANT
+    project_id: str
+    user_id: str
+    role: str = "read"  # 'owner' | 'read-write' | 'read'
+    created_at: str
+    updated_at: str
+
+
 class SyncRequest(BaseModel):
     model_config = _TOLERANT
     last_seen_seq: int = 0
     projects: List[Project] = Field(default_factory=list)
     buckets: List[Bucket] = Field(default_factory=list)
     cards: List[Card] = Field(default_factory=list)
+    # Project ids the client currently has cached, so the server can report
+    # which are no longer accessible (revoked/unshared) for local cleanup.
+    known_project_ids: List[str] = Field(default_factory=list)
 
 
 class SyncResponse(BaseModel):
@@ -64,6 +102,8 @@ class SyncResponse(BaseModel):
     projects: List[dict[str, Any]]
     buckets: List[dict[str, Any]]
     cards: List[dict[str, Any]]
+    # Projects the client should drop from its local cache (access lost).
+    removed_projects: List[str] = Field(default_factory=list)
 
 
 # --- assistant API (AI read/write) -----------------------------------------
@@ -124,3 +164,53 @@ class LoginRequest(BaseModel):
 class LoginResponse(BaseModel):
     token: str
     username: str
+    role: str = "user"
+
+
+# --- Phase 2 auth: invites, password, admin user management -----------------
+
+
+class InviteCreateRequest(BaseModel):
+    role: str = "user"  # 'admin' | 'user'
+    expires_in_days: Optional[int] = None
+
+
+class InviteInfo(BaseModel):
+    """Public view of a pending invite (no token echoed back)."""
+
+    id: str
+    role: str
+    expires_at: Optional[str] = None
+
+
+class AcceptInviteRequest(BaseModel):
+    username: str
+    password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class AdminUserUpdate(BaseModel):
+    """Admin edit of another user. Only provided fields change."""
+
+    role: Optional[str] = None
+    disabled: Optional[bool] = None
+
+
+class ResetPasswordRequest(BaseModel):
+    new_password: str
+
+
+# --- project sharing (Phase 2) ---------------------------------------------
+
+
+class ShareCreateRequest(BaseModel):
+    user_id: str
+    role: str = "read"  # 'owner' | 'read-write' | 'read'
+
+
+class ShareUpdateRequest(BaseModel):
+    role: str

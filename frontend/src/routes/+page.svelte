@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { token } from '$lib/auth';
-  import { getAuthStatus } from '$lib/api';
+  import { me, token } from '$lib/auth';
+  import { getAuthStatus, getMe } from '$lib/api';
   import Login from '$lib/components/Login.svelte';
   import Setup from '$lib/components/Setup.svelte';
   import Board from '$lib/components/Board.svelte';
   import Sidebar from '$lib/components/Sidebar.svelte';
   import CardEditor from '$lib/components/CardEditor.svelte';
   import AccountSettings from '$lib/components/AccountSettings.svelte';
+  import AdminPanel from '$lib/components/AdminPanel.svelte';
+  import ShareDialog from '$lib/components/ShareDialog.svelte';
   import SyncIndicator from '$lib/components/SyncIndicator.svelte';
   import { activeTagFilter, cards, projectBuckets, projects, selectedProjectId } from '$lib/stores';
   import { startSync } from '$lib/sync';
@@ -18,6 +20,21 @@
     if (!$token) return;
     const stop = startSync();
     return stop;
+  });
+
+  // Load the signed-in user's identity + installation role for role-aware nav.
+  $effect(() => {
+    if (!$token) {
+      me.set(null);
+      return;
+    }
+    let cancelled = false;
+    getMe()
+      .then((u) => !cancelled && me.set(u))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   });
 
   // When unauthenticated, ask the server whether first-run setup is needed.
@@ -64,6 +81,8 @@
 
   // --- account placeholder modal ---
   let accountOpen = $state(false);
+  let adminOpen = $state(false);
+  let shareTarget = $state<{ id: string; name: string } | null>(null);
 
   // --- swipe-left on the drawer to close it (mobile) ---
   let drawerStartX = 0;
@@ -153,7 +172,7 @@
         >
           <option value="">All tags</option>
           {#each projectTags as tag}
-            <option value={tag}>#{tag}</option>
+            <option value={tag}>{tag}</option>
           {/each}
         </select>
       {/if}
@@ -179,7 +198,12 @@
         ontouchstart={onDrawerTouchStart}
         ontouchend={onDrawerTouchEnd}
       >
-        <Sidebar onnavigate={() => (sidebarOpen = false)} onaccount={() => (accountOpen = true)} />
+        <Sidebar
+          onnavigate={() => (sidebarOpen = false)}
+          onaccount={() => (accountOpen = true)}
+          onadmin={() => (adminOpen = true)}
+          onshare={(id, name) => (shareTarget = { id, name })}
+        />
       </div>
 
       <main class="main">
@@ -220,6 +244,18 @@
 
   {#if accountOpen}
     <AccountSettings onclose={() => (accountOpen = false)} />
+  {/if}
+
+  {#if adminOpen}
+    <AdminPanel onclose={() => (adminOpen = false)} />
+  {/if}
+
+  {#if shareTarget}
+    <ShareDialog
+      projectId={shareTarget.id}
+      projectName={shareTarget.name}
+      onclose={() => (shareTarget = null)}
+    />
   {/if}
 {/if}
 

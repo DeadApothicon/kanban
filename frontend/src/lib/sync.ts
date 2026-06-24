@@ -4,9 +4,10 @@
  * Triggered on app open, on regaining connectivity, and on a light interval.
  */
 import { postSync, type SyncResult } from './api';
-import { db, loadMeta, saveMeta } from './db';
+import { db, loadMeta, purgeProject, saveMeta } from './db';
+import { selectedProjectId } from './stores';
 import type { Bucket, Card, Project } from './types';
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 
 export type SyncStatus = 'synced' | 'pending' | 'syncing' | 'offline' | 'error';
 
@@ -38,7 +39,15 @@ async function mergeRow<T extends { id: string; updated_at: string }>(
   const existing = await db[table].get(incoming.id);
   if (existing && existing.updated_at >= incoming.updated_at) {
     // Local is newer-or-equal. If it's not dirty, we already have this; if it
-    // is dirty, the next push will carry our newer copy. Either way, keep it.
+    // is dirty, the next push will carry our newer copy. Either way, keep it —
+    // except `role` is server-owned (a share/role change only bumps seq, not
+    // updated_at), so refresh it on the kept project row.
+    if (table === 'projects') {
+      const role = (incoming as { role?: string }).role;
+      if (role !== undefined && (existing as { role?: string }).role !== role) {
+        await db.projects.update(incoming.id, { role } as Partial<Project>);
+      }
+    }
     return;
   }
   // Server copy wins → store it clean (dirty unset).
@@ -51,6 +60,15 @@ async function mergeServer(result: SyncResult): Promise<void> {
     for (const b of result.buckets as Bucket[]) await mergeRow('buckets', b);
     for (const c of result.cards as Card[]) await mergeRow('cards', c);
   });
+
+  // Drop any projects the server says we no longer have access to.
+  const removed = result.removed_projects ?? [];
+  if (removed.length) {
+    for (const id of removed) await purgeProject(id);
+    // If the user was viewing a now-revoked project, clear the selection.
+    if (removed.includes(get(selectedProjectId) ?? '')) selectedProjectId.set(null);
+  }
+
   saveMeta({ lastSeenSeq: result.seq });
 }
 
@@ -88,11 +106,13 @@ export async function sync(): Promise<void> {
   try {
     const dirty = await collectDirty();
     const { lastSeenSeq } = loadMeta();
+    const knownProjectIds = (await db.projects.toCollection().primaryKeys()) as string[];
     const result = await postSync({
       last_seen_seq: lastSeenSeq,
       projects: toPayload(dirty.projects),
       buckets: toPayload(dirty.buckets),
-      cards: toPayload(dirty.cards)
+      cards: toPayload(dirty.cards),
+      known_project_ids: knownProjectIds
     });
     await mergeServer(result);
     await clearDirty(dirty);

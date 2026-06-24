@@ -11,8 +11,13 @@ export interface SyncBase {
   dirty?: number;
 }
 
+export type ProjectRole = 'owner' | 'read-write' | 'read';
+
 export interface Project extends SyncBase {
   name: string;
+  /** The current user's role on this project. Server-owned (set on sync); a
+   * locally-created project is 'owner'. Undefined on legacy rows = full access. */
+  role?: ProjectRole;
 }
 
 export interface Bucket extends SyncBase {

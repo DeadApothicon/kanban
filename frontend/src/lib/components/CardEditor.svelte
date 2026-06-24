@@ -3,6 +3,7 @@
   import { markPending, sync } from '../sync';
   import type { Bucket, Card, Priority } from '../types';
   import { PRIORITIES, PRIORITY_LABELS } from '../util';
+  import { canWrite } from '../stores';
 
   interface Props {
     /** Existing card to edit, or null when creating. */
@@ -17,6 +18,8 @@
   let { card, bucketId, projectId, buckets, onclose }: Props = $props();
 
   const isNew = card === null;
+  // Read-only members can open a card to view it but not change it.
+  const readOnly = $derived(!$canWrite);
 
   let title = $state(card?.title ?? '');
   let notes = $state(card?.notes ?? '');
@@ -97,6 +100,11 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') onclose();
   }
+
+  // Focus the Title field as soon as the editor opens.
+  function autofocus(node: HTMLInputElement) {
+    node.focus();
+  }
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -115,25 +123,25 @@
   >
     <header class="sheet-head">
       <div class="grip" aria-hidden="true"></div>
-      <h2>{isNew ? 'New card' : 'Edit card'}</h2>
+      <h2>{readOnly ? 'View card' : isNew ? 'New card' : 'Edit card'}</h2>
       <button class="btn-icon close" onclick={onclose} aria-label="Close">✕</button>
     </header>
 
     <div class="sheet-body" bind:this={bodyEl}>
       <label>
         <span>Title</span>
-        <input bind:value={title} placeholder="Card title" />
+        <input use:autofocus bind:value={title} placeholder="Card title" disabled={readOnly} />
       </label>
 
       <label>
         <span>Notes</span>
-        <textarea bind:value={notes} rows="4" placeholder="Notes…"></textarea>
+        <textarea bind:value={notes} rows="4" placeholder="Notes…" disabled={readOnly}></textarea>
       </label>
 
       <div class="row">
         <label>
           <span>Priority</span>
-          <select bind:value={priority}>
+          <select bind:value={priority} disabled={readOnly}>
             {#each PRIORITIES as p}
               <option value={p}>{PRIORITY_LABELS[p]}</option>
             {/each}
@@ -141,19 +149,19 @@
         </label>
         <label>
           <span>Due date</span>
-          <input type="date" bind:value={due} />
+          <input type="date" bind:value={due} disabled={readOnly} />
         </label>
       </div>
 
       <label>
         <span>Tags <em class="muted">(comma separated)</em></span>
-        <input bind:value={tagsText} placeholder="work, urgent" />
+        <input bind:value={tagsText} placeholder="work, urgent" disabled={readOnly} />
       </label>
 
       {#if buckets.length > 1}
         <label>
           <span>Bucket</span>
-          <select bind:value={targetBucket}>
+          <select bind:value={targetBucket} disabled={readOnly}>
             {#each buckets as b}
               <option value={b.id}>{b.name}</option>
             {/each}
@@ -163,12 +171,16 @@
     </div>
 
     <footer class="sheet-foot">
-      {#if !isNew}
+      {#if !isNew && !readOnly}
         <button class="btn btn-danger" onclick={remove}>Delete</button>
       {/if}
       <span class="spacer"></span>
-      <button class="btn" onclick={onclose}>Cancel</button>
-      <button class="btn btn-primary" onclick={save}>Save</button>
+      {#if readOnly}
+        <button class="btn" onclick={onclose}>Close</button>
+      {:else}
+        <button class="btn" onclick={onclose}>Cancel</button>
+        <button class="btn btn-primary" onclick={save}>Save</button>
+      {/if}
     </footer>
   </section>
 </div>
@@ -269,10 +281,24 @@
   label > span {
     color: var(--text-dim);
   }
+  /* Make every field control fill its label and share the same box model,
+     so the date picker matches its siblings instead of overflowing. */
+  .sheet-body input,
+  .sheet-body select,
+  .sheet-body textarea {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
   .row {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 0.75rem;
+  }
+  /* Grid items default to min-width:auto, which lets the date input push the
+     grid wider than the sheet; allow the cells to shrink. */
+  .row label {
+    min-width: 0;
   }
 
   .sheet-foot {
