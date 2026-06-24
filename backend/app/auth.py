@@ -346,6 +346,147 @@ def revoke_api_key(key_id: str) -> bool:
         return cur.rowcount > 0
 
 
+# --- project authorization & sharing ---------------------------------------
+#
+# Per-project roles, ordered by power. `read` < `read-write` < `owner`.
+PROJECT_ROLES = {"read": 0, "read-write": 1, "owner": 2}
+
+
+def effective_role(principal: "Principal", project_id: str) -> str | None:
+    """The caller's effective role on a project, or None if they have no access.
+
+    API-key callers currently get full ('owner') access — they are scoped to a
+    specific user in Chunk 7. The project's `owner_id` is authoritative for
+    ownership; the `project_members` table carries shares."""
+    if principal.is_api_key:
+        return "owner"
+    if principal.user_id is None:
+        return None
+    with connection() as conn:
+        proj = conn.execute(
+            "SELECT owner_id FROM projects WHERE id = ? AND deleted = 0", (project_id,)
+        ).fetchone()
+        if proj is None:
+            return None
+        if proj["owner_id"] == principal.user_id:
+            return "owner"
+        row = conn.execute(
+            "SELECT role FROM project_members WHERE project_id = ? AND user_id = ?",
+            (project_id, principal.user_id),
+        ).fetchone()
+        return row["role"] if row else None
+
+
+def has_project_role(principal: "Principal", project_id: str, minimum: str) -> bool:
+    role = effective_role(principal, project_id)
+    return role is not None and PROJECT_ROLES[role] >= PROJECT_ROLES[minimum]
+
+
+def accessible_project_ids(principal: "Principal") -> set[str] | None:
+    """Ids of projects the caller can access, or None meaning 'all' (API key)."""
+    if principal.is_api_key:
+        return None
+    if principal.user_id is None:
+        return set()
+    with connection() as conn:
+        ids = {
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM projects WHERE owner_id = ? AND deleted = 0",
+                (principal.user_id,),
+            )
+        }
+        ids |= {
+            r["project_id"]
+            for r in conn.execute(
+                "SELECT project_id FROM project_members WHERE user_id = ?",
+                (principal.user_id,),
+            )
+        }
+    return ids
+
+
+def list_project_members(project_id: str) -> list[dict]:
+    with connection() as conn:
+        proj = conn.execute(
+            "SELECT owner_id FROM projects WHERE id = ? AND deleted = 0", (project_id,)
+        ).fetchone()
+        if proj is None:
+            raise KeyError(project_id)
+        rows = conn.execute(
+            "SELECT pm.user_id, pm.role, u.username FROM project_members pm "
+            "JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ? "
+            "ORDER BY u.username",
+            (project_id,),
+        ).fetchall()
+        return [
+            {
+                "user_id": r["user_id"],
+                "username": r["username"],
+                "role": r["role"],
+                "is_owner": r["user_id"] == proj["owner_id"],
+            }
+            for r in rows
+        ]
+
+
+def set_project_member(project_id: str, user_id: str, role: str) -> dict:
+    """Add or change a member's role. Raises KeyError (no project), LookupError
+    (no user) or ValueError (bad role / targeting the owner)."""
+    if role not in PROJECT_ROLES:
+        raise ValueError("Invalid role")
+    with write_transaction() as conn:
+        proj = conn.execute(
+            "SELECT owner_id FROM projects WHERE id = ? AND deleted = 0", (project_id,)
+        ).fetchone()
+        if proj is None:
+            raise KeyError(project_id)
+        user = conn.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone()
+        if user is None:
+            raise LookupError(user_id)
+        if user_id == proj["owner_id"]:
+            raise ValueError("The project owner's role cannot be changed")
+        ts = _now_iso()
+        if conn.execute(
+            "SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?",
+            (project_id, user_id),
+        ).fetchone():
+            conn.execute(
+                "UPDATE project_members SET role = ?, updated_at = ? "
+                "WHERE project_id = ? AND user_id = ?",
+                (role, ts, project_id, user_id),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO project_members (project_id, user_id, role, created_at, "
+                "updated_at) VALUES (?, ?, ?, ?, ?)",
+                (project_id, user_id, role, ts, ts),
+            )
+        return {
+            "user_id": user_id,
+            "username": user["username"],
+            "role": role,
+            "is_owner": False,
+        }
+
+
+def remove_project_member(project_id: str, user_id: str) -> bool:
+    """Revoke a member. Raises KeyError (no project) / ValueError (owner)."""
+    with write_transaction() as conn:
+        proj = conn.execute(
+            "SELECT owner_id FROM projects WHERE id = ? AND deleted = 0", (project_id,)
+        ).fetchone()
+        if proj is None:
+            raise KeyError(project_id)
+        if user_id == proj["owner_id"]:
+            raise ValueError("The project owner cannot be removed")
+        cur = conn.execute(
+            "DELETE FROM project_members WHERE project_id = ? AND user_id = ?",
+            (project_id, user_id),
+        )
+        return cur.rowcount > 0
+
+
 # --- token signing ---------------------------------------------------------
 
 _jwt_secret_cache: str | None = None

@@ -18,15 +18,19 @@ from .auth import (
     create_api_key,
     create_invite,
     delete_user,
+    effective_role,
     get_invite,
     is_configured,
     issue_token,
     list_api_keys,
+    list_project_members,
     list_users,
+    remove_project_member,
     require_admin,
     require_auth,
     require_jwt,
     revoke_api_key,
+    set_project_member,
     set_user_password,
     update_user,
     verify_login,
@@ -45,6 +49,8 @@ from .models import (
     LoginResponse,
     ResetPasswordRequest,
     SetupRequest,
+    ShareCreateRequest,
+    ShareUpdateRequest,
     SyncRequest,
     SyncResponse,
 )
@@ -228,6 +234,76 @@ def admin_delete_user(user_id: str, _: Principal = Depends(require_admin)) -> di
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such user")
     return {"id": user_id, "deleted": True}
+
+
+# --- project sharing (owner only) ------------------------------------------
+
+
+def _require_project_owner(project_id: str, principal: Principal) -> None:
+    """Owner-only guard. 404 (not 403) when the caller can't see the project, so
+    membership isn't leaked to non-members."""
+    role = effective_role(principal, project_id)
+    if role is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such project")
+    if role != "owner":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="Only the owner can manage sharing"
+        )
+
+
+@app.get("/projects/{project_id}/shares")
+def list_shares(project_id: str, principal: Principal = Depends(require_jwt)) -> dict:
+    _require_project_owner(project_id, principal)
+    return {"members": list_project_members(project_id)}
+
+
+@app.post("/projects/{project_id}/shares", status_code=status.HTTP_201_CREATED)
+def add_share(
+    project_id: str, body: ShareCreateRequest, principal: Principal = Depends(require_jwt)
+) -> dict:
+    _require_project_owner(project_id, principal)
+    try:
+        return set_project_member(project_id, body.user_id, body.role)
+    except KeyError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such project")
+    except LookupError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such user")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.patch("/projects/{project_id}/shares/{user_id}")
+def update_share(
+    project_id: str,
+    user_id: str,
+    body: ShareUpdateRequest,
+    principal: Principal = Depends(require_jwt),
+) -> dict:
+    _require_project_owner(project_id, principal)
+    try:
+        return set_project_member(project_id, user_id, body.role)
+    except KeyError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such project")
+    except LookupError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such user")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@app.delete("/projects/{project_id}/shares/{user_id}")
+def remove_share(
+    project_id: str, user_id: str, principal: Principal = Depends(require_jwt)
+) -> dict:
+    _require_project_owner(project_id, principal)
+    try:
+        removed = remove_project_member(project_id, user_id)
+    except KeyError:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such project")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    if not removed:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not a member")
+    return {"project_id": project_id, "user_id": user_id, "removed": True}
 
 
 @app.post("/sync", response_model=SyncResponse)

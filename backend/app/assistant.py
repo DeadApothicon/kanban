@@ -19,7 +19,14 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from .auth import _now_iso, require_auth
+from .auth import (
+    PROJECT_ROLES,
+    Principal,
+    _now_iso,
+    accessible_project_ids,
+    effective_role,
+    require_auth,
+)
 from .db import connection, next_seq, write_transaction
 from .models import (
     CreateBucketRequest,
@@ -31,6 +38,20 @@ from .models import (
 from .sync import _serialize_bucket, _serialize_card, _serialize_project
 
 router = APIRouter(prefix="/api", dependencies=[Depends(require_auth)])
+
+
+def _require_role(principal: Principal, project_id: str, minimum: str) -> None:
+    """Authorize a project action. 404 (not 403) when the caller has no access,
+    so non-members can't probe which projects exist. API-key callers currently
+    pass everything (scoped to a user in Chunk 7)."""
+    role = effective_role(principal, project_id)
+    if role is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such project")
+    if PROJECT_ROLES[role] < PROJECT_ROLES[minimum]:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            f"This action requires '{minimum}' access to the project",
+        )
 
 
 # --- name / id resolution ---------------------------------------------------
@@ -104,13 +125,18 @@ def _guard_ai_card(row: sqlite3.Row) -> None:
 
 
 @router.get("/projects")
-def list_projects() -> dict:
+def list_projects(principal: Principal = Depends(require_auth)) -> dict:
+    """List the caller's projects, each tagged with their role and whether it's
+    shared (someone else owns it) vs. personal (they own it)."""
+    allowed = accessible_project_ids(principal)  # None => all (API key)
     with connection() as conn:
         projects = conn.execute(
             "SELECT * FROM projects WHERE deleted = 0 ORDER BY position"
         ).fetchall()
         out = []
         for p in projects:
+            if allowed is not None and p["id"] not in allowed:
+                continue
             buckets = conn.execute(
                 "SELECT name FROM buckets WHERE project_id = ? AND deleted = 0 "
                 "ORDER BY position",
@@ -118,17 +144,25 @@ def list_projects() -> dict:
             ).fetchall()
             item = _serialize_project(p)
             item["buckets"] = [b["name"] for b in buckets]
+            role = effective_role(principal, p["id"])
+            item["role"] = role
+            item["shared"] = role != "owner"
             out.append(item)
         return {"projects": out}
 
 
 @router.get("/projects/{ref}")
-def get_project(ref: str, bucket: str | None = Query(default=None)) -> dict:
+def get_project(
+    ref: str,
+    bucket: str | None = Query(default=None),
+    principal: Principal = Depends(require_auth),
+) -> dict:
     """Project detail with its buckets and cards. ``?bucket=`` filters to one
     bucket — e.g. the tasks in 'queued' for building a brief."""
     with connection() as conn:
         project = _resolve_project(conn, ref)
         pid = project["id"]
+        _require_role(principal, pid, "read")
         bucket_rows = conn.execute(
             "SELECT * FROM buckets WHERE project_id = ? AND deleted = 0 ORDER BY position",
             (pid,),
@@ -153,9 +187,10 @@ def get_project(ref: str, bucket: str | None = Query(default=None)) -> dict:
 
 
 @router.get("/cards/{card_id}")
-def get_card(card_id: str) -> dict:
+def get_card(card_id: str, principal: Principal = Depends(require_auth)) -> dict:
     with connection() as conn:
         card = _card_by_id(conn, card_id)
+        _require_role(principal, card["project_id"], "read")
         out = _serialize_card(card)
         bucket = conn.execute(
             "SELECT name FROM buckets WHERE id = ?", (card["bucket_id"],)
@@ -172,10 +207,14 @@ def get_card(card_id: str) -> dict:
 
 
 @router.post("/projects", status_code=status.HTTP_201_CREATED)
-def create_project(body: CreateProjectRequest) -> dict:
+def create_project(
+    body: CreateProjectRequest, principal: Principal = Depends(require_auth)
+) -> dict:
     name = body.name.strip()
     if not name:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Project name is required")
+    # JWT callers own what they create; API-key callers leave it unowned for now.
+    owner_id = principal.user_id
     with write_transaction() as conn:
         ts = _now_iso()
         pid = str(uuid.uuid4())
@@ -185,22 +224,32 @@ def create_project(body: CreateProjectRequest) -> dict:
         ).fetchone()
         position = int(row["m"]) + 1
         conn.execute(
-            "INSERT INTO projects (id, name, position, created_at, updated_at, deleted, seq) "
-            "VALUES (?, ?, ?, ?, ?, 0, ?)",
-            (pid, name, position, ts, ts, next_seq(conn)),
+            "INSERT INTO projects (id, name, position, owner_id, created_at, updated_at, "
+            "deleted, seq) VALUES (?, ?, ?, ?, ?, ?, 0, ?)",
+            (pid, name, position, owner_id, ts, ts, next_seq(conn)),
         )
+        if owner_id:
+            conn.execute(
+                "INSERT INTO project_members (project_id, user_id, role, created_at, "
+                "updated_at) VALUES (?, ?, 'owner', ?, ?)",
+                (pid, owner_id, ts, ts),
+            )
         return _serialize_project(conn.execute(
             "SELECT * FROM projects WHERE id = ?", (pid,)
         ).fetchone())
 
 
 @router.post("/buckets", status_code=status.HTTP_201_CREATED)
-def create_bucket(body: CreateBucketRequest) -> dict:
+def create_bucket(
+    body: CreateBucketRequest, principal: Principal = Depends(require_auth)
+) -> dict:
     name = body.name.strip()
     if not name:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Bucket name is required")
     with write_transaction() as conn:
         project = _resolve_project(conn, body.project)
+        # Creating/altering buckets is a structural change — owner only.
+        _require_role(principal, project["id"], "owner")
         ts = _now_iso()
         bid = str(uuid.uuid4())
         position = (
@@ -219,12 +268,15 @@ def create_bucket(body: CreateBucketRequest) -> dict:
 
 
 @router.post("/cards", status_code=status.HTTP_201_CREATED)
-def create_card(body: CreateCardRequest) -> dict:
+def create_card(
+    body: CreateCardRequest, principal: Principal = Depends(require_auth)
+) -> dict:
     title = body.title.strip()
     if not title:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Card title is required")
     with write_transaction() as conn:
         project = _resolve_project(conn, body.project)
+        _require_role(principal, project["id"], "read-write")
         bucket = _resolve_bucket(conn, project["id"], body.bucket)
         ts = _now_iso()
         cid = str(uuid.uuid4())
@@ -245,10 +297,13 @@ def create_card(body: CreateCardRequest) -> dict:
 
 
 @router.post("/cards/{card_id}/move")
-def move_card(card_id: str, body: MoveCardRequest) -> dict:
+def move_card(
+    card_id: str, body: MoveCardRequest, principal: Principal = Depends(require_auth)
+) -> dict:
     """Move a card to another bucket (within its project). Allowed on any card."""
     with write_transaction() as conn:
         card = _card_by_id(conn, card_id)
+        _require_role(principal, card["project_id"], "read-write")
         bucket = _resolve_bucket(conn, card["project_id"], body.to_bucket)
         if bucket["id"] == card["bucket_id"]:
             return _serialize_card(card)  # no-op, avoid a spurious seq bump
@@ -264,10 +319,13 @@ def move_card(card_id: str, body: MoveCardRequest) -> dict:
 
 
 @router.patch("/cards/{card_id}")
-def edit_card(card_id: str, body: EditCardRequest) -> dict:
+def edit_card(
+    card_id: str, body: EditCardRequest, principal: Principal = Depends(require_auth)
+) -> dict:
     """Edit card content. Only permitted on assistant-created cards (403 otherwise)."""
     with write_transaction() as conn:
         card = _card_by_id(conn, card_id)
+        _require_role(principal, card["project_id"], "read-write")
         _guard_ai_card(card)
         updates: list[str] = []
         params: list = []
@@ -297,10 +355,11 @@ def edit_card(card_id: str, body: EditCardRequest) -> dict:
 
 
 @router.delete("/cards/{card_id}")
-def delete_card(card_id: str) -> dict:
+def delete_card(card_id: str, principal: Principal = Depends(require_auth)) -> dict:
     """Soft-delete a card. Only permitted on assistant-created cards (403 otherwise)."""
     with write_transaction() as conn:
         card = _card_by_id(conn, card_id)
+        _require_role(principal, card["project_id"], "read-write")
         _guard_ai_card(card)
         conn.execute(
             "UPDATE cards SET deleted = 1, updated_at = ?, seq = ? WHERE id = ?",

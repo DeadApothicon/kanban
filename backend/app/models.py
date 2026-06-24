@@ -197,3 +197,15 @@ class AdminUserUpdate(BaseModel):
 
 class ResetPasswordRequest(BaseModel):
     new_password: str
+
+
+# --- project sharing (Phase 2) ---------------------------------------------
+
+
+class ShareCreateRequest(BaseModel):
+    user_id: str
+    role: str = "read"  # 'owner' | 'read-write' | 'read'
+
+
+class ShareUpdateRequest(BaseModel):
+    role: str
