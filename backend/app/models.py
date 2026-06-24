@@ -51,6 +51,41 @@ class Card(BaseModel):
     deleted: bool = False
 
 
+# --- multi-user entities (Phase 2) -----------------------------------------
+
+
+class User(BaseModel):
+    """A user account. `password_hash` is intentionally never exposed here."""
+
+    model_config = _TOLERANT
+    id: str
+    username: str
+    role: str = "user"  # 'admin' | 'user'
+    disabled: bool = False
+    created_at: str
+    updated_at: str
+
+
+class Invite(BaseModel):
+    model_config = _TOLERANT
+    id: str
+    role: str = "user"
+    created_by: Optional[str] = None
+    created_at: str
+    expires_at: Optional[str] = None
+    accepted_at: Optional[str] = None
+    accepted_by: Optional[str] = None
+
+
+class ProjectMember(BaseModel):
+    model_config = _TOLERANT
+    project_id: str
+    user_id: str
+    role: str = "read"  # 'owner' | 'read-write' | 'read'
+    created_at: str
+    updated_at: str
+
+
 class SyncRequest(BaseModel):
     model_config = _TOLERANT
     last_seen_seq: int = 0
